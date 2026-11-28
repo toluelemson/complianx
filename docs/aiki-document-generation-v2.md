@@ -1,0 +1,32 @@
+# Aiki durable document generation V2
+
+## Baseline
+
+GitHub `main` at `aa60ebb` submits an Aiki run from NestJS. The registered `report-generation:1.0.0` workflow executes one `generate-report` task against the original internal callback. The API owns classification, model calls, files, and persistence. The local integrity branch at `0f7ba94` adds application snapshots, section checkpoints, document history, and quota protection. The V2 branch starts from that integration so it can use those records. A pre-change V1 run completed five Model Card sections and downloaded both formats using an isolated Aiki database and a synthetic model.
+
+[Worker entry point](../apps/worker/src/index.ts) · [V1 workflow](../apps/worker/src/report-generation.workflow.ts) · [Application generation](../apps/api/src/domains/reporting/application/report-generation/generator.service.ts) · [Document integrity roadmap](document-generation-roadmap.md)
+
+## Verified SDK
+
+All five installed Aiki packages resolve to `0.45.1` in `pnpm-lock.yaml` and their installed manifests. The installed `workflow/dist/index.d.ts`, `worker/dist/index.d.ts`, `server/dist/index.d.ts`, and runtime were checked alongside the official guides.
+
+| Capability | Verified interface and behavior |
+|---|---|
+| Definition and versioning | `workflow({ name }).v(version, { handler, retry? })`. A single worker registers both versions in `workflows`. A run stays pinned to its original version. |
+| Tasks and return values | `task({ name, handler, retry? }).start(run, input)` accepts and returns JSON. Completed task results are recorded and matched by the task name and serialized input on replay. |
+| Parallel execution | Independent `start` calls can run in `Promise.all`. The PostgreSQL fixture observed overlapping handlers and a failed section retry while successful siblings retained their recorded results. |
+| Retry and errors | Tasks and workflows support `never`, `fixed`, `exponential`, and `jittered` policies. The SDK persists delayed task retries and throws `TaskFailedError` after exhaustion. The installed task API has no timeout or per-error retry predicate. V2 uses HTTP deadlines and a typed result for terminal application errors. |
+| Duplicate starts and status | `.with('reference.id', value).start(client, input)` reuses a run started with the same reference and input. The version provides `getHandleById` and `getHandleByReferenceId`. Handles expose `run.state.status`, `refresh`, `wait`, and `cancel`. |
+| Cancellation and recovery | Cancellation changes orchestrator state. The API must fence application writes from an HTTP request already in flight. The server recovers stale worker claims and replays persisted checkpoints from PostgreSQL. |
+| Persistence and determinism | The deployment uses `server({ db: database({ provider: 'pg', url }), timerPriorityQueue })` and a dedicated Aiki database. I/O and time-dependent operations live in tasks. Start inputs carry the configuration needed to keep workflow replay stable. |
+
+[Aiki workflows](https://aiki.run/docs/core-concepts/workflows/) · [Tasks](https://aiki.run/docs/core-concepts/tasks/) · [Retries](https://aiki.run/docs/guides/retry-strategies/) · [IDs](https://aiki.run/docs/guides/reference-ids/) · [Run recovery](https://aiki.run/docs/architecture/workflow-run-claims/) · [Task checkpoints](https://aiki.run/docs/architecture/cam/) · [PostgreSQL setup](https://aiki.run/docs/getting-started/installation/)
+
+## Milestone 1 verification
+
+The worker and API share the job and receipt types. The worker validates submissions and has a shared internal HTTP client for authenticated requests, response validation, deadlines, safe correlation, and transient or permanent failure classification. The V1 workflow name, version, task name, input, and callback path stay compatible. The worker image builds the workspace contracts.
+
+- Files include [the shared contract](../packages/contracts/src/report-generation/index.ts), [the internal client](../apps/worker/src/clients/internal-api.client.ts), the worker entry point and Dockerfile, and the Nest queue type.
+- `pnpm verify` passed. The suite ran 212 API tests, 80 web tests, and four worker unit tests. Build and lint passed.
+- `pnpm --filter worker test:postgres` exercised version registration, duplicate references, concurrent tasks, retry, and persisted outputs with the installed SDK on local PostgreSQL.
+- The next milestones add the application V2 stages, terminal cleanup, and rollout controls.

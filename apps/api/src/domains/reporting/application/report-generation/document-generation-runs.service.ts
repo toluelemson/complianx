@@ -46,7 +46,10 @@ export class DocumentGenerationRunsService {
     private readonly queue: ReportGenerationQueueService,
   ) {}
 
-  async enqueue(job: ReportGenerationJob, validate?: () => Promise<void>) {
+  async enqueue(
+    job: ReportGenerationJob & { replacementText?: string },
+    validate?: () => Promise<void>,
+  ) {
     await this.projects.assertOwnership(
       job.projectId,
       job.userId,

@@ -1,18 +1,12 @@
 import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
-export type ReportGenerationJob = {
-  generationId?: string;
-  attempt?: number;
-  sectionId?: string;
-  replacementText?: string;
-  projectId: string;
-  userId: string;
-  companyId?: string;
-  regeneratedFromId?: string;
-  documentTypes?: string[];
-  operationId: string;
-};
+import type {
+  ReportGenerationJob,
+  ReportGenerationReceipt,
+} from '@complianx/contracts/report-generation';
+
+export type { ReportGenerationJob } from '@complianx/contracts/report-generation';
 
 @Injectable()
 export class ReportGenerationQueueService {
@@ -51,6 +45,6 @@ export class ReportGenerationQueueService {
         message: 'Document generation is temporarily unavailable.',
       });
     }
-    return (await response.json()) as { runId: string; operationId: string };
+    return (await response.json()) as ReportGenerationReceipt;
   }
 }

@@ -3,10 +3,9 @@ import { inMemoryTimerPriorityQueue } from '@aikirun/memory';
 import { database, server } from '@aikirun/server';
 import { worker } from '@aikirun/worker';
 import { serve } from 'srvx';
-import {
-  reportGenerationV1,
-  type ReportGenerationInput,
-} from './report-generation.workflow.js';
+import { isReportGenerationJob } from '@complianx/contracts/report-generation';
+import { reportGenerationV1 } from './report-generation.workflow.js';
+import { required } from './clients/internal-api.client.js';
 
 const databaseUrl = required('AIKI_DATABASE_URL');
 const serviceToken = required('AIKI_SERVICE_TOKEN');
@@ -37,8 +36,8 @@ serve({
       if (request.headers.get('authorization') !== `Bearer ${serviceToken}`) {
         return new Response('Unauthorized', { status: 401 });
       }
-      const input = (await request.json()) as ReportGenerationInput;
-      if (!input.projectId || !input.userId || !input.operationId) {
+      const input: unknown = await request.json().catch(() => null);
+      if (!isReportGenerationJob(input)) {
         return new Response('Invalid report-generation request', {
           status: 400,
         });
@@ -71,12 +70,6 @@ async function shutdown() {
 
 process.once('SIGINT', () => void shutdown());
 process.once('SIGTERM', () => void shutdown());
-
-function required(key: string) {
-  const value = process.env[key]?.trim();
-  if (!value) throw new Error(`${key} is required`);
-  return value;
-}
 
 function integer(key: string, fallback: number) {
   const value = Number(process.env[key] ?? fallback);
