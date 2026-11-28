@@ -232,7 +232,17 @@ export type DocumentGenerationRun = {
   sectionId: string | null;
   attempt: number;
   state: 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
-  phase: 'QUEUED' | 'PREPARING' | 'GENERATING' | 'RENDERING' | 'PUBLISHING';
+  phase:
+    | 'QUEUED'
+    | 'PREPARING'
+    | 'SNAPSHOTTING'
+    | 'RESOLVING_OBLIGATIONS'
+    | 'GENERATING'
+    | 'VALIDATING'
+    | 'ASSEMBLING'
+    | 'RENDERING'
+    | 'FINALIZING'
+    | 'PUBLISHING';
   completedSections: number;
   totalSections: number;
   completedDocuments: number;

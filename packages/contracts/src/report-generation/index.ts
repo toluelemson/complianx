@@ -58,3 +58,71 @@ export function isReportGenerationReceipt(
     isJobIdentifier(value.operationId)
   );
 }
+
+/** V2 passes application references through Aiki. The API resolves identity and content. */
+export type GenerationReference = {
+  generationId: string;
+  projectId: string;
+  operationId: string;
+  attempt: number;
+};
+
+export type SnapshotReference = GenerationReference & SnapshotResult;
+export type SectionReference = SnapshotReference & {
+  documentType: string;
+  sectionId: string;
+};
+
+export type GenerationPreparation = { generationId: string };
+export type SnapshotResult = { snapshotId: string };
+export type ObligationResult = { obligationSetId: string };
+export type SectionPlan = {
+  documents: { documentType: string; sections: string[] }[];
+};
+export type ContextResult = { contextId: string };
+export type SectionResult = { sectionResultId: string };
+
+export function isGenerationPreparation(
+  value: unknown,
+): value is GenerationPreparation {
+  return isRecord(value) && isJobIdentifier(value.generationId);
+}
+
+export function isSnapshotResult(value: unknown): value is SnapshotResult {
+  return isRecord(value) && isJobIdentifier(value.snapshotId);
+}
+
+export function isObligationResult(value: unknown): value is ObligationResult {
+  return isRecord(value) && isJobIdentifier(value.obligationSetId);
+}
+
+export function isSectionPlan(value: unknown): value is SectionPlan {
+  return (
+    isRecord(value) &&
+    Array.isArray(value.documents) &&
+    value.documents.length <= 4 &&
+    value.documents.every(
+      (document: unknown) =>
+        isRecord(document) &&
+        isJobIdentifier(document.documentType) &&
+        Array.isArray(document.sections) &&
+        document.sections.length > 0 &&
+        document.sections.length <= 25 &&
+        document.sections.every(isJobIdentifier) &&
+        new Set(document.sections).size === document.sections.length,
+    ) &&
+    new Set(
+      value.documents.map(
+        (document: { documentType: string }) => document.documentType,
+      ),
+    ).size === value.documents.length
+  );
+}
+
+export function isContextResult(value: unknown): value is ContextResult {
+  return isRecord(value) && isJobIdentifier(value.contextId);
+}
+
+export function isSectionResult(value: unknown): value is SectionResult {
+  return isRecord(value) && isJobIdentifier(value.sectionResultId);
+}

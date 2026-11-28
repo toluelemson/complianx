@@ -16,6 +16,7 @@ import {
   Prisma,
   type Document,
   type DocumentGenerationDraft,
+  type DocumentGenerationPhase,
   type DocumentContent,
 } from '@prisma/client';
 import { createHash, randomUUID } from 'node:crypto';
@@ -24,6 +25,7 @@ import { ProjectsService } from '../../../ai-systems/application/projects/projec
 import {
   DOCUMENT_PROMPT_VERSION,
   LlmService,
+  type DraftSectionDescriptor,
 } from '../../../../platform/ai/llm.service';
 import {
   asMarkdownText,
@@ -86,8 +88,8 @@ type PreparedInputs = {
   extraction: Array<{ artifactId: string; sectionName: string }>;
   evidenceAppendix: string;
 };
-type PreparedGeneration = PreparedInputs & { sourceSnapshotId: string };
-type VersionBase = Pick<
+export type PreparedGeneration = PreparedInputs & { sourceSnapshotId: string };
+export type VersionBase = Pick<
   Document,
   'type' | 'templateVersion' | 'sourceSnapshotId' | 'lifecycleStatus'
 > & {
@@ -130,7 +132,7 @@ export class GeneratorService {
     projectId: string,
     documentId: string,
     userId: string,
-    companyId: string,
+    companyId?: string,
     sectionId?: string,
     edit = false,
   ) {
@@ -195,24 +197,12 @@ export class GeneratorService {
     if (!pending.length) return types.map((type) => completed.get(type)!);
 
     let base: VersionBase | null = null;
-    if (options.regeneratedFromId) {
-      base = await this.prisma.document.findFirst({
-        where: {
-          id: options.regeneratedFromId,
-          projectId,
-          type: { in: types },
-        },
-        select: {
-          type: true,
-          templateVersion: true,
-          sourceSnapshotId: true,
-          lifecycleStatus: true,
-          content: true,
-        },
-      });
-      if (!base || types.length !== 1)
-        throw new NotFoundException('Document not found');
-    }
+    if (options.regeneratedFromId)
+      base = await this.loadVersionBase(
+        projectId,
+        options.regeneratedFromId,
+        types,
+      );
     const newTypes = pending
       .filter(({ staged }) => !staged)
       .map(({ type }) => type);
@@ -241,7 +231,7 @@ export class GeneratorService {
           );
         }
         if (!draft) {
-          prepared ??= await this.prepareDrafts(
+          prepared ??= await this.captureInputs(
             projectId,
             ownerProject.companyId,
             newTypes,
@@ -594,23 +584,50 @@ export class GeneratorService {
     };
   }
 
-  private async prepareDrafts(
+  async loadInputs(
+    projectId: string,
+    snapshotId: string,
+  ): Promise<PreparedGeneration> {
+    const source = await this.prisma.documentSourceSnapshot.findUnique({
+      where: { id: snapshotId, projectId },
+      select: { content: true },
+    });
+    if (!source) throw new Error('Generation input snapshot is missing');
+    return {
+      ...(source.content as unknown as PreparedInputs),
+      sourceSnapshotId: snapshotId,
+    };
+  }
+
+  async loadVersionBase(
+    projectId: string,
+    documentId: string,
+    types: GeneratedDocumentType[],
+  ) {
+    const base = await this.prisma.document.findFirst({
+      where: { id: documentId, projectId, type: { in: types } },
+      select: {
+        type: true,
+        templateVersion: true,
+        sourceSnapshotId: true,
+        lifecycleStatus: true,
+        content: true,
+      },
+    });
+    if (!base || types.length !== 1)
+      throw new NotFoundException('Document not found');
+    return base;
+  }
+
+  async captureInputs(
     projectId: string,
     companyId: string | null,
     types: GeneratedDocumentType[],
     run?: GenerationRunControl,
+    phase: DocumentGenerationPhase = 'GENERATING',
   ): Promise<PreparedGeneration> {
-    if (run?.sourceSnapshotId) {
-      const source = await this.prisma.documentSourceSnapshot.findUnique({
-        where: { id: run.sourceSnapshotId, projectId },
-        select: { content: true },
-      });
-      if (!source) throw new Error('Generation input snapshot is missing');
-      return {
-        ...(source.content as unknown as PreparedInputs),
-        sourceSnapshotId: run.sourceSnapshotId,
-      };
-    }
+    if (run?.sourceSnapshotId)
+      return this.loadInputs(projectId, run.sourceSnapshotId);
     const project = await this.readProject(projectId, companyId);
     const plan = this.plan(project, types);
     const readiness = combineDocumentReadiness(plan.documents);
@@ -659,7 +676,7 @@ export class GeneratorService {
     const checksum = createHash('sha256')
       .update(canonicalizeManifest(snapshot))
       .digest('hex');
-    const source = await this.prisma.$transaction(async (tx) => {
+    const sourceId = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "Project" WHERE id = ${projectId} FOR UPDATE`;
       const source =
         (await tx.documentSourceSnapshot.findUnique({
@@ -670,10 +687,59 @@ export class GeneratorService {
           data: { projectId, checksum, content: snapshot },
           select: { id: true },
         }));
-      await run?.touch(tx, 'GENERATING', source.id);
-      return source;
+      return run
+        ? run.pinSnapshot(
+            tx,
+            source.id,
+            phase === 'GENERATING' ? phase : undefined,
+          )
+        : source.id;
     });
-    return { ...inputs, sourceSnapshotId: source.id };
+    return run
+      ? this.loadInputs(projectId, sourceId)
+      : { ...inputs, sourceSnapshotId: sourceId };
+  }
+
+  describeSections(
+    prepared: PreparedGeneration,
+    type: GeneratedDocumentType,
+    sectionId?: string,
+  ): DraftSectionDescriptor[] {
+    const plan = prepared.readiness.documents.find(
+      (item) => item.documentType === type,
+    );
+    if (!plan) throw new Error('Missing document template plan');
+    return plan.sections
+      .filter(({ id }) => !sectionId || sectionId === id)
+      .map((checklist) => ({
+        id: checklist.id,
+        title: checklist.title,
+        checklist,
+        skip: checklist.checks.every(
+          ({ status }) => status === 'OUTSIDE_RECORDED_SCOPE',
+        )
+          ? 'EXCLUDED'
+          : checklist.checks.some(({ status }) => status === 'CAPTURED') ||
+              checklist.evidenceStatus === 'APPROVED_LINKS'
+            ? undefined
+            : 'GAP_ONLY',
+      }));
+  }
+
+  sectionFocus(
+    prepared: PreparedGeneration,
+    template: DocumentDefinition,
+    title: string,
+  ) {
+    return focusReportSection(
+      title,
+      prepared.input.profile,
+      prepared.input.sections,
+      prepared.regulatory,
+      prepared.extraction,
+      prepared.evidence,
+      template.sections.find((section) => section.title === title),
+    );
   }
 
   private async stageDraft(
@@ -701,31 +767,8 @@ export class GeneratorService {
     const draft = await this.llmService.generateDraft(
       DOCUMENT_SPECS[type].mode,
       prepared.regulatory,
-      (title) =>
-        focusReportSection(
-          title,
-          prepared.input.profile,
-          prepared.input.sections,
-          prepared.regulatory,
-          prepared.extraction,
-          prepared.evidence,
-          template.sections.find((section) => section.title === title),
-        ),
-      plan.sections
-        .filter(({ id }) => !revision || revision.sectionId === id)
-        .map((checklist) => ({
-          id: checklist.id,
-          title: checklist.title,
-          checklist,
-          skip: checklist.checks.every(
-            ({ status }) => status === 'OUTSIDE_RECORDED_SCOPE',
-          )
-            ? 'EXCLUDED'
-            : checklist.checks.some(({ status }) => status === 'CAPTURED') ||
-                checklist.evidenceStatus === 'APPROVED_LINKS'
-              ? undefined
-              : 'GAP_ONLY',
-        })),
+      (title) => this.sectionFocus(prepared, template, title),
+      this.describeSections(prepared, type, revision?.sectionId),
       run?.forDocument(type, provenance),
     );
     const generated = draft.sections.map((section) =>
@@ -813,27 +856,13 @@ export class GeneratorService {
     if (!source || base.lifecycleStatus !== 'CURRENT')
       throw new ConflictException('Open the current version to edit it.');
     const input = source.content as unknown as PreparedInputs;
-    const section = original.sections.find(({ id }) => id === sectionId)!;
-    const edited: DocumentDraftSection = {
-      ...section,
-      generationStatus: 'EDITED',
-      reviewStatus: 'PENDING',
-      generatedAt: new Date().toISOString(),
-      editedById: actorId,
-      sourceSnapshotId: section.sourceSnapshotId ?? source.id,
-      modelId: undefined,
-      promptVersion: undefined,
-      claims: [
-        {
-          id: `${section.id}:1`,
-          text,
-          claimType: 'CUSTOMER_ASSERTION',
-          supportStatus: 'UNSUPPORTED',
-          requirementIds: [],
-          evidenceReferences: [],
-        },
-      ],
-    };
+    const edited = this.editSection(
+      original.sections,
+      sectionId,
+      text,
+      actorId,
+      source.id,
+    );
     await run?.touch(this.prisma, 'GENERATING', source.id);
     await run
       ?.forDocument(type, {
@@ -879,6 +908,37 @@ export class GeneratorService {
     );
   }
 
+  editSection(
+    sections: DocumentDraftSection[],
+    sectionId: string,
+    text: string,
+    actorId: string,
+    snapshotId: string,
+  ): DocumentDraftSection {
+    const section = sections.find(({ id }) => id === sectionId);
+    if (!section) throw new NotFoundException('Document section not found');
+    return {
+      ...section,
+      generationStatus: 'EDITED',
+      reviewStatus: 'PENDING',
+      generatedAt: new Date().toISOString(),
+      editedById: actorId,
+      sourceSnapshotId: section.sourceSnapshotId ?? snapshotId,
+      modelId: undefined,
+      promptVersion: undefined,
+      claims: [
+        {
+          id: `${section.id}:1`,
+          text,
+          claimType: 'CUSTOMER_ASSERTION',
+          supportStatus: 'UNSUPPORTED',
+          requirementIds: [],
+          evidenceReferences: [],
+        },
+      ],
+    };
+  }
+
   private saveDraft(
     data: Prisma.DocumentGenerationDraftUncheckedCreateInput,
     run?: GenerationRunControl,
@@ -895,7 +955,7 @@ export class GeneratorService {
     });
   }
 
-  private requireSectionBase(
+  requireSectionBase(
     base: {
       templateVersion: string | null;
       content: DocumentContent | null;

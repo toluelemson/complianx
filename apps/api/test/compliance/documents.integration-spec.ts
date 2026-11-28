@@ -20,6 +20,7 @@ import type {
   LlmService,
 } from '../../src/platform/ai/llm.service';
 import { DocumentsService } from '../../src/domains/evidence/application/documents/documents.service';
+import { StagedReportGenerationService } from '../../src/domains/reporting/application/report-generation/staged-report-generation.service';
 import { DocumentGenerationRunsService } from '../../src/domains/reporting/application/report-generation/document-generation-runs.service';
 import type { ReportGenerationJob } from '../../src/domains/reporting/application/report-generation/report-generation-queue.service';
 import { DocumentFormatsService } from '../../src/domains/reporting/application/report-generation/document-formats.service';
@@ -41,6 +42,7 @@ const audit = new AuditService(prisma as never);
 
 const llm = {
   modelId: 'fixture-model',
+  generateDraftSection: jest.fn(),
   renderDraft: () => 'Fictional revised draft',
   generateDraft: jest
     .fn()
@@ -986,4 +988,132 @@ it('keeps contradictory passages visible when a reviewer requests corrections', 
   expect(trace.evidence.map(({ text }) => text).sort()).toEqual(
     records.map(([, text]) => text).sort(),
   );
+});
+
+it('prepares V2 quota and freezes section context while deduplicating a model operation', async () => {
+  const { project, owner, company } = await fixture();
+  const stages = new StagedReportGenerationService(
+    prisma as never,
+    projects,
+    generation,
+    new MonetizationService(prisma as never),
+    llm as never,
+  );
+  const run = await prisma.documentGenerationRun.create({
+    data: {
+      projectId: project.id,
+      companyId: company.id,
+      userId: owner.id,
+      operationId: 'v2-steps',
+      documentTypes: ['model_card'],
+      totalSections: 5,
+      workflowVersion: '2.0.0',
+    },
+  });
+  const reference = {
+    generationId: run.id,
+    attempt: 1,
+    operationId: run.operationId,
+    projectId: project.id,
+  };
+  await expect(stages.snapshot(reference)).rejects.toMatchObject({
+    status: 409,
+  });
+  await expect(
+    stages.prepare({ ...reference, projectId: 'other-tenant' }),
+  ).rejects.toMatchObject({ status: 403 });
+  await expect(
+    stages.prepare({ ...reference, attempt: 2 }),
+  ).rejects.toMatchObject({ status: 409 });
+  const prepared = await Promise.all([
+    stages.prepare(reference),
+    stages.prepare(reference),
+  ]);
+  expect(prepared).toEqual([
+    { generationId: run.id },
+    { generationId: run.id },
+  ]);
+  expect(
+    await prisma.documentQuotaReservation.count({
+      where: { companyId: company.id, status: 'ACTIVE' },
+    }),
+  ).toBe(1);
+  const frozen = await stages.snapshot(reference);
+  await prisma.project.update({
+    where: { id: project.id },
+    data: { name: 'Changed during draft' },
+  });
+  await expect(stages.snapshot(reference)).resolves.toEqual(frozen);
+  const snapshot = { ...reference, ...frozen };
+  await expect(
+    stages.obligations({ ...snapshot, snapshotId: 'another-project-snapshot' }),
+  ).rejects.toMatchObject({ status: 409 });
+  const obligations = await stages.obligations(snapshot);
+  const plan = await stages.plan({ ...snapshot, ...obligations });
+  const [document] = plan.documents;
+  expect(document.documentType).toBe('model_card');
+  expect(document.sections).toHaveLength(5);
+  const sectionInput = {
+    ...snapshot,
+    documentType: document.documentType,
+    sectionId: document.sections[0],
+  };
+  const context = await stages.sectionContext(sectionInput);
+  await expect(
+    stages.generateSection({ ...sectionInput, contextId: 'wrong-context' }),
+  ).rejects.toMatchObject({ status: 409 });
+
+  let markEntered!: () => void;
+  let finishCall!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    markEntered = resolve;
+  });
+  const proceed = new Promise<void>((resolve) => {
+    finishCall = resolve;
+  });
+  llm.generateDraftSection.mockImplementationOnce(
+    async (
+      ...[, descriptor, focus, control, attempts]: Parameters<
+        LlmService['generateDraftSection']
+      >
+    ) => {
+      expect(attempts).toBe(1);
+      expect(focus(descriptor.title).input.profile).toMatchObject({
+        name: project.name,
+      });
+      markEntered();
+      await proceed;
+      await control!.recordUsage(descriptor.id, {
+        inputTokens: 100,
+        outputTokens: 15,
+        estimatedCostUsd: null,
+      });
+      return fixtureSection(descriptor);
+    },
+  );
+  const input = { ...sectionInput, ...context };
+  const original = stages.generateSection(input);
+  await entered;
+  try {
+    await expect(stages.generateSection(input)).rejects.toMatchObject({
+      status: 409,
+      response: { code: 'STEP_BUSY' },
+    });
+  } finally {
+    finishCall();
+  }
+  const persisted = await original;
+  expect(Object.keys(persisted)).toEqual(['sectionResultId']);
+  await expect(stages.generateSection(input)).resolves.toEqual(persisted);
+  expect(llm.generateDraftSection).toHaveBeenCalledTimes(1);
+  const checkpoint = await prisma.documentGenerationSection.findFirst({
+    where: { generationId: run.id, sectionId: input.sectionId },
+  });
+  expect(checkpoint).toMatchObject({
+    state: 'COMPLETED',
+    modelCalls: 1,
+    inputTokens: 100,
+    leaseToken: null,
+    section: { sourceSnapshotId: frozen.snapshotId },
+  });
 });

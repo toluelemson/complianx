@@ -31,7 +31,7 @@ import {
 const activeStates = ['QUEUED', 'RUNNING'] as const;
 const RUN_LEASE_MS = 6 * 60 * 1000;
 
-function reservationKey(
+export function documentReservationKey(
   operationKey: string,
   run: { id: string; attempt: number },
 ) {
@@ -264,6 +264,7 @@ export class DocumentGenerationRunsService {
         projectId: job.projectId,
         userId: job.userId,
         operationId: job.operationId,
+        workflowVersion: '1.0.0',
       },
     });
     if (!run || !Number.isInteger(job.attempt)) throw new ForbiddenException();
@@ -387,7 +388,10 @@ export class DocumentGenerationRunsService {
         status: 'ACTIVE',
         operationKey: {
           in: run.documentTypes.map((type) =>
-            reservationKey(`${run.projectId}:${run.operationId}:${type}`, run),
+            documentReservationKey(
+              `${run.projectId}:${run.operationId}:${type}`,
+              run,
+            ),
           ),
         },
       },
@@ -426,7 +430,7 @@ export class GenerationRunControl {
   }
 
   reservationKey(operationKey: string) {
-    return reservationKey(operationKey, this.attempt);
+    return documentReservationKey(operationKey, this.attempt);
   }
 
   async touch(
@@ -440,6 +444,22 @@ export class GenerationRunControl {
     });
     if (!updated.count)
       throw new ConflictException('This generation attempt stopped.');
+  }
+
+  async pinSnapshot(
+    tx: Prisma.TransactionClient,
+    candidate: string,
+    phase?: DocumentGenerationPhase,
+  ) {
+    await this.touch(tx, phase);
+    const { sourceSnapshotId } =
+      await tx.documentGenerationRun.findUniqueOrThrow({
+        where: { id: this.attempt.id },
+        select: { sourceSnapshotId: true },
+      });
+    if (sourceSnapshotId) return sourceSnapshotId;
+    await this.touch(tx, undefined, candidate);
+    return candidate;
   }
 
   forDocument(
@@ -478,8 +498,14 @@ export class GenerationRunControl {
             where: {
               generationId_type_sectionId: { generationId, type, sectionId },
             },
-            create: { generationId, type, sectionId, section: content },
-            update: { section: content },
+            create: {
+              generationId,
+              type,
+              sectionId,
+              section: content,
+              state: 'COMPLETED',
+            },
+            update: { section: content, state: 'COMPLETED' },
           });
           return content;
         }),

@@ -210,9 +210,21 @@ enum DocumentGenerationState {
 enum DocumentGenerationPhase {
   QUEUED
   PREPARING
+  SNAPSHOTTING
+  RESOLVING_OBLIGATIONS
   GENERATING
+  VALIDATING
+  ASSEMBLING
   RENDERING
+  FINALIZING
   PUBLISHING
+}
+
+enum DocumentGenerationSectionState {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
 }
 
 model DocumentGenerationRun {
@@ -229,6 +241,7 @@ model DocumentGenerationRun {
   totalSections      Int
   attempt            Int                     @default(1)
   workerRunId        String?
+  workflowVersion    String                  @default("1.0.0")
   state              DocumentGenerationState @default(QUEUED)
   phase              DocumentGenerationPhase @default(QUEUED)
   failureCode        String?
@@ -249,6 +262,12 @@ model DocumentGenerationSection {
   type             String
   sectionId        String
   section          Json?
+  context          Json?
+  contextId        String?
+  state            DocumentGenerationSectionState @default(PENDING)
+  failureCode      String?
+  leaseToken       String?
+  leaseUntil       DateTime?
   modelCalls       Int                   @default(0)
   unpricedCalls    Int                   @default(0)
   inputTokens      Int                   @default(0)

@@ -83,6 +83,10 @@ export class InternalReportClient {
         ? { ok: true, value: data }
         : { ok: false, code: 'INTERNAL_CONTRACT' };
     const transient =
+      (stage === 'generate-section' &&
+        response.status === 422 &&
+        isRecord(data) &&
+        data.code === 'INVALID_DOCUMENT_OUTPUT') ||
       response.status === 408 ||
       response.status === 429 ||
       response.status >= 500 ||

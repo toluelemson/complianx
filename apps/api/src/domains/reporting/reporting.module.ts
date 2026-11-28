@@ -1,3 +1,8 @@
+import { StagedReportGenerationService } from './application/report-generation/staged-report-generation.service';
+import {
+  AikiGenerationGuard,
+  AikiStagedReportGenerationController,
+} from './presentation/controllers/aiki-staged-report-generation.controller';
 import { DocumentFormatsService } from './application/report-generation/document-formats.service';
 import { Module } from '@nestjs/common';
 import { EvidenceExtractionService } from '../evidence/application/extraction/evidence-extraction.service';
@@ -32,10 +37,13 @@ import { AuditModule } from '../audit/audit.module';
   controllers: [
     GeneratorController,
     AikiReportGenerationController,
+    AikiStagedReportGenerationController,
     ReadinessReportController,
   ],
   providers: [
     GeneratorService,
+    StagedReportGenerationService,
+    AikiGenerationGuard,
     DocumentFormatsService,
     EvidenceExtractionService,
     ReportGenerationQueueService,

@@ -4,8 +4,13 @@ import { DOCUMENT_LABELS } from '../constants/documents';
 const phaseLabels: Record<DocumentGenerationRun['phase'], string> = {
   QUEUED: 'Queued',
   PREPARING: 'Checking inputs',
+  SNAPSHOTTING: 'Capturing inputs',
+  RESOLVING_OBLIGATIONS: 'Resolving requirements',
   GENERATING: 'Preparing sections',
+  VALIDATING: 'Validating sections',
+  ASSEMBLING: 'Assembling document',
   RENDERING: 'Rendering files',
+  FINALIZING: 'Saving version',
   PUBLISHING: 'Saving version',
 };
 

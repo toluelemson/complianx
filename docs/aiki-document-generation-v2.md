@@ -30,3 +30,15 @@ The worker and API share the job and receipt types. The worker validates submiss
 - `pnpm verify` passed. The suite ran 212 API tests, 80 web tests, and four worker unit tests. Build and lint passed.
 - `pnpm --filter worker test:postgres` exercised version registration, duplicate references, concurrent tasks, retry, and persisted outputs with the installed SDK on local PostgreSQL.
 - The next milestones add the application V2 stages, terminal cleanup, and rollout controls.
+
+## Milestone 2 independent input and section steps
+
+The V2 graph prepares a generation, pins an input snapshot, resolves a stable reference to the snapshot's deterministic obligations, and creates the section plan from the pinned template. Separate tasks persist each section's focused context and validated result. Aiki receives IDs and a section list. The API retains facts, passages, prompts, model outputs, and manually edited text. [V2 graph](../apps/worker/src/report-generation-v2.workflow.ts) · [API stages](../apps/api/src/domains/reporting/application/report-generation/staged-report-generation.service.ts) · [Protected callbacks](../apps/api/src/domains/reporting/presentation/controllers/aiki-staged-report-generation.controller.ts)
+
+Preparation verifies ownership and readiness and reserves quota per requested document in the transaction that starts the attempt. Context and generation require a completed plan and the matching generation, project, operation, attempt, snapshot, and section. A lease fences repeated section requests while a model call is in flight. A completed section is returned by ID before a second model call can happen. Aiki owns the retry budget for V2, with one provider request per application task attempt.
+
+The [additive migration](../apps/api/prisma/migrations/20261128190000_aiki_generation_steps/migration.sql) records workflow version, phase, context, section state, and lease metadata. Existing operations keep V1 and previously persisted sections keep their completed status. This milestone leaves V2 out of public job routing until validation, publication, and compensation are available.
+
+- `pnpm verify` passed with 212 API tests, 80 web tests, four worker unit tests, and lint.
+- The migration applied to a populated test database. Prisma validation, 24 application PostgreSQL tests, and 13 HTTP tests passed. Tests exercised frozen inputs, idempotent quota reservation, tenant and attempt checks, callback authentication, malformed requests, and duplicate section execution.
+- Two Aiki PostgreSQL tests passed. The V2 graph produced five section results with a configured concurrency of two. The foundation test also exercised a durable retry and replay of successful sibling tasks.

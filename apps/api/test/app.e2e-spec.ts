@@ -1,4 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { ConfigService } from '@nestjs/config';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import request from 'supertest';
 import { App } from 'supertest/types';
@@ -34,6 +35,50 @@ describe('API security (e2e)', () => {
 
   it('rejects unauthenticated access to tenant billing data', () => {
     return request(app.getHttpServer()).get('/api/billing/plan').expect(401);
+  });
+
+  it('protects and validates V2 callbacks before lookup', async () => {
+    const configuration = app.get(ConfigService);
+    const get = configuration.get.bind(configuration);
+    const configured = jest
+      .spyOn(configuration, 'get')
+      .mockImplementation(((key: string) =>
+        key === 'AIKI_WORKER_URL'
+          ? 'http://worker.example.invalid'
+          : key === 'AIKI_SERVICE_TOKEN'
+            ? 'stage-fixture-token'
+            : get(key)) as typeof configuration.get);
+    try {
+      const endpoint = '/api/internal/aiki/report-generation/v2/prepare';
+      const http = request(app.getHttpServer());
+      const payload = {
+        generationId: 'test-run',
+        projectId: 'test-project',
+        operationId: 'test-operation',
+        attempt: 1,
+      };
+      await http.post(endpoint).send(payload).expect(403);
+      await http
+        .post(endpoint)
+        .set('authorization', 'Bearer wrong')
+        .send(payload)
+        .expect(403);
+      await http
+        .post(endpoint)
+        .set('authorization', 'Bearer stage-fixture-token')
+        .send({ ...payload, attempt: 0 })
+        .expect(400);
+      await http
+        .post(endpoint)
+        .set('authorization', 'Bearer stage-fixture-token')
+        .send(payload)
+        .expect(403)
+        .expect(({ body }) =>
+          expect(body.code).toBe('GENERATION_SCOPE_MISMATCH'),
+        );
+    } finally {
+      configured.mockRestore();
+    }
   });
 
   it('rejects unauthenticated package verification', () => {
