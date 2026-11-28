@@ -44,10 +44,10 @@ The source snapshot captures the inputs actually used by the generator. It conta
 | 1 | P0.3 Authoritative classification and obligations | VERIFIED |
 | 1 | P0.4 Runtime validation and bounded retries | VERIFIED |
 | 1 | P0.5 Evidence-aware language and removal of arbitrary length targets | VERIFIED |
-| 2 | P0.6 Bounded evidence extraction | NOT_STARTED |
-| 2 | P0.7 Section-specific evidence retrieval | NOT_STARTED |
-| 2 | P0.8 Claim-level support and review | NOT_STARTED |
-| 2 | P0.9 Research-backed traceability | NOT_STARTED |
+| 2 | P0.6 Bounded evidence extraction | VERIFIED |
+| 2 | P0.7 Section-specific evidence retrieval | VERIFIED |
+| 2 | P0.8 Claim-level support and review | VERIFIED |
+| 2 | P0.9 Research-backed traceability | VERIFIED |
 | 3 | P1.1 Versioned Annex IV templates | NOT_STARTED |
 | 3 | P1.2 Document-specific readiness | NOT_STARTED |
 | 3 | P1.3 Canonical structured sections | NOT_STARTED |
@@ -87,3 +87,20 @@ Map the research traceability model onto `Project`, `SystemAsset`, `RequirementA
 - Language-model responses and PDF bytes in the new generation tests were local fixtures. Live-provider execution remains a release check. Evidence passage extraction and semantic claim support belong to Milestone 2.
 
 [Unit tests](../apps/api/src/platform/ai/llm.service.spec.ts) · [PostgreSQL integration tests](../apps/api/test/compliance/documents.integration-spec.ts) · [HTTP tests](../apps/api/test/app.e2e-spec.ts) · [Web regeneration test](../apps/web/src/domains/ai-systems/pages/ProjectPage.test.tsx)
+
+## Milestone 2 evidence grounding
+
+The queued generation job reads stored artifacts that passed upload validation and have current human approval. The extractor checks bytes against the stored checksum, caches passages per artifact version and parser version, and records extraction status and time. PDF uses page references, DOCX uses body paragraph positions, JSON uses JSON Pointers, and text, Markdown and CSV use source line numbers.
+
+Each generation processes up to six eligible sources, with preference for artifacts linked to applicable obligations. Each input is limited to 8 MiB, each extracted file to 48 passages, and each external parser to six seconds and 384 KiB of output. PDF reads up to 40 pages. Extraction records partial, empty, unsupported, and failed sources so the draft can expose gaps. The release image includes Poppler and unzip.
+
+Section retrieval ranks eligible passages by section and requirement relevance. Model citations must resolve to the supplied artifact ID, version, checksum-backed citation key, and passage ID. The generation snapshot preserves traceability through the existing system assets, requirement catalogue, obligations, documentation items, evidence links, and assessment rows.
+
+The claim review endpoint records reviewer decisions alongside the immutable draft. A material claim needs a reviewer decision before document approval. Support decisions require a current approved source. Approval rechecks claims whose sources may have expired. The reviewer makes the semantic support decision.
+
+- `GET /api/documents/:id/traceability` returns saved sections, cited passages, requirement links, and review decisions after project authorization.
+- `PATCH /api/documents/:id/claims/:claimId/review` records a decision and rationale under the assigned reviewer, approver, or company administrator role.
+
+Apply the additive [evidence migration](../apps/api/prisma/migrations/20261128150000_document_evidence_grounding/migration.sql) alongside the updated API image. Use the Milestone 1 rollback procedure and retain the grounding tables to preserve saved drafts and review decisions.
+
+Verification passed with 202 API tests, 79 web tests and 19 PostgreSQL integration tests. The parser tests covered every format, including actual DOCX decompression and PDF page mapping. A disposable Alpine container verified the Poppler command against a synthetic PDF. PostgreSQL checks covered passage scoping, cross-company access, claim approval gates, and re-review after evidence expiry. Prisma validation and both explicit type checks passed. Lint completed with warnings.

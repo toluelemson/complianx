@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { EvidenceExtractionService } from '../evidence/application/extraction/evidence-extraction.service';
 import { GeneratorService } from './application/report-generation/generator.service';
 import { GeneratorController } from './presentation/controllers/generator.controller';
 import { AikiReportGenerationController } from './presentation/controllers/aiki-report-generation.controller';
@@ -33,6 +34,7 @@ import { AuditModule } from '../audit/audit.module';
   ],
   providers: [
     GeneratorService,
+    EvidenceExtractionService,
     ReportGenerationQueueService,
     ReadinessReportService,
     MonetizationService,

@@ -14,6 +14,7 @@ import { PrismaService } from '../../../../platform/database/prisma.service';
 import { ProjectsService } from '../../../ai-systems/application/projects/projects.service';
 import * as archiver from 'archiver';
 import { PassThrough } from 'stream';
+import { assertMaterialClaimsReviewed } from './document-claims.service';
 import { AuditService } from '../../../audit/application/audit.service';
 import {
   FILE_STORAGE,
@@ -171,6 +172,8 @@ export class DocumentsService {
             'This document version cannot transition to the requested review state',
           );
         }
+        if (action === 'APPROVED')
+          await assertMaterialClaimsReviewed(tx, id, document.projectId);
         data = {
           approvalState: action,
           ...(action === 'APPROVED'

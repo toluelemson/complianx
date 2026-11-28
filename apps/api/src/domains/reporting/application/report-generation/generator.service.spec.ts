@@ -11,11 +11,12 @@ describe('GeneratorService document lifecycle', () => {
       create: jest.fn(),
     },
     documentSourceSnapshot: { findUnique: jest.fn(), create: jest.fn() },
+    documentContent: { create: jest.fn() },
     $transaction: jest.fn(),
     $queryRaw: jest.fn(),
   };
   const projects = { assertOwnership: jest.fn() };
-  const llm = { generate: jest.fn(), modelId: 'fixture-model' };
+  const llm = { generateDraft: jest.fn(), modelId: 'fixture-model' };
   const pdf = { htmlToPdf: jest.fn() };
   const monetization = {
     reserveDocumentsForProject: jest.fn(),
@@ -30,6 +31,7 @@ describe('GeneratorService document lifecycle', () => {
     remove: jest.fn(),
   };
   const audit = { record: jest.fn() };
+  const extraction = { capture: jest.fn() };
   const service = new GeneratorService(
     prisma as never,
     projects as never,
@@ -40,6 +42,7 @@ describe('GeneratorService document lifecycle', () => {
     composition as never,
     storage as never,
     audit as never,
+    extraction as never,
   );
 
   const fixture = {
@@ -95,7 +98,11 @@ describe('GeneratorService document lifecycle', () => {
       status: 'ACTIVE',
     });
     monetization.releaseDocumentReservation.mockResolvedValue(undefined);
-    llm.generate.mockResolvedValue('generated');
+    llm.generateDraft.mockResolvedValue({
+      markdown: 'generated',
+      sections: [],
+    });
+    extraction.capture.mockResolvedValue([]);
   });
 
   it('commits one reservation and persists immutable draft metadata', async () => {
@@ -121,7 +128,7 @@ describe('GeneratorService document lifecycle', () => {
   it.each([
     [
       'LLM failure',
-      () => llm.generate.mockRejectedValue(new Error('llm failed')),
+      () => llm.generateDraft.mockRejectedValue(new Error('llm failed')),
     ],
     [
       'PDF failure',
@@ -155,8 +162,8 @@ describe('GeneratorService document lifecycle', () => {
   });
 
   it('charges only completed documents during partial failure', async () => {
-    llm.generate
-      .mockResolvedValueOnce('first')
+    llm.generateDraft
+      .mockResolvedValueOnce({ markdown: 'first', sections: [] })
       .mockRejectedValueOnce(new Error('second failed'));
     await expect(
       service.generate('project-1', 'user-1', [
@@ -185,7 +192,7 @@ describe('GeneratorService document lifecycle', () => {
     ).toEqual([existing]);
     expect(prisma.project.findUnique).not.toHaveBeenCalled();
     expect(monetization.reserveDocumentsForProject).not.toHaveBeenCalled();
-    expect(llm.generate).not.toHaveBeenCalled();
+    expect(llm.generateDraft).not.toHaveBeenCalled();
   });
 
   it('scopes regeneration to a version in the current project', async () => {

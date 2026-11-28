@@ -13,7 +13,15 @@ import {
   DOCUMENT_PROMPT_VERSION,
   LlmService,
 } from '../../../../platform/ai/llm.service';
-import { asMarkdownText } from '../../../../platform/ai/document-output';
+import {
+  asMarkdownText,
+  evidenceKey,
+} from '../../../../platform/ai/document-output';
+import { EvidenceExtractionService } from '../../../evidence/application/extraction/evidence-extraction.service';
+import {
+  evidencePassageIndex,
+  focusReportSection,
+} from './section-evidence-retrieval';
 import { PdfService } from '../../../../platform/pdf/pdf.service';
 import { MonetizationService } from '../../../subscriptions/application/monetization.service';
 import { ReadinessService } from '../readiness/readiness.service';
@@ -28,6 +36,7 @@ import {
   currentReportObligations,
   reportProjectSelect,
   resolveDocumentRegulatoryContext,
+  resolveDocumentRequirements,
 } from './document-regulatory-context';
 import { DOCUMENT_SPECS, resolveDocumentTypes } from './document-types';
 
@@ -50,6 +59,7 @@ export class GeneratorService {
     private readonly composition: ReportCompositionService,
     @Inject(FILE_STORAGE) private readonly storage: FileStorage,
     private readonly audit: AuditService,
+    private readonly extraction: EvidenceExtractionService,
   ) {}
 
   async getReadiness(projectId: string, userId: string, companyId?: string) {
@@ -182,22 +192,16 @@ export class GeneratorService {
       ),
     }));
     const regulatory = resolveDocumentRegulatoryContext(project);
-    const now = new Date();
-    const evidence = sections
-      .flatMap((section) => section.artifacts)
-      .filter(
-        (artifact) =>
-          artifact.status === 'APPROVED' &&
-          artifact.reviewedById &&
-          artifact.reviewedAt &&
-          (!artifact.expiresAt || artifact.expiresAt > now) &&
-          (!artifact.validFrom || artifact.validFrom <= now),
-      )
-      .map(({ id, version, citationKey }) => ({
-        artifactId: id,
-        version,
-        citationKey,
-      }));
+    const obligations = currentReportObligations(project);
+    const linkedArtifactIds = obligations.flatMap(({ evidence }) =>
+      evidence.flatMap(({ artifactId }) => (artifactId ? [artifactId] : [])),
+    );
+    const extracted = await this.extraction.capture(
+      projectId,
+      linkedArtifactIds,
+      new Date(),
+    );
+    const evidence = evidencePassageIndex(extracted, obligations);
     const input = {
       profile,
       sections: this.composition.mergeSections(sections),
@@ -206,8 +210,16 @@ export class GeneratorService {
       JSON.stringify({
         input,
         regulatory,
+        traceability: resolveDocumentRequirements(
+          project,
+          new Set(evidence.map(({ artifactId }) => artifactId)),
+        ),
         readiness,
         evidence,
+        extraction: extracted.map(({ passages, ...artifact }) => ({
+          ...artifact,
+          passageCount: passages.length,
+        })),
         sectionVersions: sections.map(({ id, updatedAt }) => ({
           id,
           updatedAt,
@@ -232,18 +244,32 @@ export class GeneratorService {
       let rendered = false;
       let beganPersistence = false;
       try {
-        const markdown = await this.llmService.generate(
+        const draft = await this.llmService.generateDraft(
           spec.mode,
-          input,
           regulatory,
-          evidence,
+          (title) =>
+            focusReportSection(
+              title,
+              profile,
+              input.sections,
+              regulatory,
+              extracted,
+              evidence,
+            ),
+        );
+        const cited = new Set(
+          draft.sections.flatMap(({ claims }) =>
+            claims.flatMap(({ evidenceReferences }) =>
+              evidenceReferences.map(evidenceKey),
+            ),
+          ),
         );
         const finalMarkdown = [
           this.buildProvenanceNotice(),
           readiness.status === 'partial'
             ? this.buildReadinessNotice(readiness)
             : '',
-          markdown,
+          draft.markdown,
           appendixMarkdown,
         ]
           .filter(Boolean)
@@ -318,6 +344,17 @@ export class GeneratorService {
               approvalState: 'DRAFT',
               lifecycleStatus: 'CURRENT',
               provenanceStatus: 'PARTIAL',
+            },
+          });
+          await tx.documentContent.create({
+            data: {
+              documentId: id,
+              sections: JSON.parse(
+                JSON.stringify(draft.sections),
+              ) as Prisma.InputJsonValue,
+              evidence: evidence.filter((passage) =>
+                cited.has(evidenceKey(passage)),
+              ),
             },
           });
           if (ownerProject.companyId) {

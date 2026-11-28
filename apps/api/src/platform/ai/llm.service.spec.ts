@@ -36,7 +36,12 @@ const regulatory: DocumentRegulatoryContext = {
   ],
 };
 const evidence = [
-  { artifactId: 'qa-artifact', version: 2, citationKey: 'QA-EVIDENCE' },
+  {
+    artifactId: 'qa-artifact',
+    version: 2,
+    citationKey: 'QA-EVIDENCE',
+    passageId: 'p1',
+  },
 ];
 const output = {
   claims: [
@@ -113,6 +118,17 @@ describe('LlmService', () => {
 
 describe('document output validation', () => {
   it.each([
+    {
+      ...output,
+      claims: [
+        {
+          ...output.claims[0],
+          evidenceReferences: [
+            { ...evidence[0], passageId: 'invented-passage' },
+          ],
+        },
+      ],
+    },
     { ...output, extra: 'unexpected' },
     { ...output, claims: [[output.claims[0]]] },
     {

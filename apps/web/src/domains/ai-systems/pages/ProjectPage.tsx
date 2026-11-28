@@ -1459,7 +1459,7 @@ export default function ProjectPage() {
                             <input
                               ref={artifactInputRef}
                               type="file"
-                              accept=".pdf,.doc,.docx,.txt,.csv,.json,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/csv,application/json"
+                              accept=".pdf,.doc,.docx,.txt,.md,.markdown,.csv,.json,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/markdown,text/csv,application/json"
                               className="hidden"
                               onChange={handleArtifactFileChange}
                               disabled={!isOwner}

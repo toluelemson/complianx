@@ -175,6 +175,8 @@ model Document {
   approvedAt               DateTime?
   project                  Project                  @relation(fields: [projectId], references: [id])
   obligationEvidence       ObligationEvidence[]
+  content                  DocumentContent?
+  claimReviews             DocumentClaimReview[]
 
   @@unique([projectId, type, version])
   @@index([sourceSnapshotId])
@@ -190,6 +192,31 @@ model DocumentSourceSnapshot {
   documents Document[]
 
   @@unique([projectId, checksum])
+}
+
+model DocumentContent {
+  documentId String   @id
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  sections   Json
+  evidence   Json
+}
+
+model DocumentClaimReview {
+  documentId String
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  claimId    String
+  decision   DocumentClaimDecision
+  note       String
+  reviewerId String
+  reviewedAt DateTime @default(now())
+
+  @@id([documentId, claimId])
+}
+
+enum DocumentClaimDecision {
+  SUPPORTED
+  PARTIALLY_SUPPORTED
+  UNSUPPORTED
 }
 
 enum DocumentApprovalState {
@@ -472,6 +499,7 @@ model SectionArtifact {
   nextVersions       SectionArtifact[]    @relation("ArtifactHistory")
   samples            TrustSample[]
   obligationEvidence ObligationEvidence[]
+  extractions        ArtifactExtraction[]
 
   @@unique([sectionId, version])
   @@unique([citationKey])
@@ -481,6 +509,27 @@ enum ArtifactStatus {
   PENDING
   APPROVED
   REJECTED
+}
+
+model ArtifactExtraction {
+  artifactId    String
+  artifact      SectionArtifact @relation(fields: [artifactId], references: [id], onDelete: Cascade)
+  parserVersion String
+  checksum      String
+  status        ArtifactExtractionStatus
+  passages      Json
+  reason        String?
+  extractedAt   DateTime @default(now())
+
+  @@id([artifactId, parserVersion])
+}
+
+enum ArtifactExtractionStatus {
+  EXTRACTED
+  PARTIAL
+  EMPTY
+  UNSUPPORTED
+  FAILED
 }
 
 enum ArtifactPurpose {

@@ -1,3 +1,4 @@
+import type { DocumentPassageReference } from '@complianx/contracts/ai-systems';
 import { plainToInstance, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
@@ -9,6 +10,7 @@ import {
   IsString,
   MaxLength,
   Min,
+  ValidateIf,
   ValidateNested,
   validateSync,
 } from 'class-validator';
@@ -36,11 +38,7 @@ export interface DocumentRegulatoryContext {
   }[];
 }
 
-export interface DocumentEvidenceReference {
-  artifactId: string;
-  version: number;
-  citationKey: string;
-}
+export type DocumentEvidenceReference = DocumentPassageReference;
 
 export class RegulatoryReference {
   @IsString()
@@ -63,6 +61,12 @@ export class EvidenceCitation implements DocumentEvidenceReference {
   @IsNotEmpty()
   @MaxLength(100)
   citationKey!: string;
+
+  @ValidateIf((_, value: unknown) => value !== undefined)
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(50)
+  passageId?: string;
 }
 
 export class GeneratedDocumentClaim {
@@ -201,11 +205,12 @@ export function parseDocumentSection(
   return output;
 }
 
-function evidenceKey(evidence: DocumentEvidenceReference) {
+export function evidenceKey(evidence: DocumentEvidenceReference) {
   return JSON.stringify([
     evidence.artifactId,
     evidence.version,
     evidence.citationKey,
+    evidence.passageId ?? null,
   ]);
 }
 

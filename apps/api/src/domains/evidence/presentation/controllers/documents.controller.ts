@@ -1,4 +1,14 @@
-import { Controller, Get, Param, Patch, Req, UseGuards } from '@nestjs/common';
+import { DocumentClaimsService } from '../../application/documents/document-claims.service';
+import { ReviewDocumentClaimDto } from '../dto/review-document-claim.dto';
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  Patch,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
 import { DocumentsService } from '../../application/documents/documents.service';
 import { JwtAuthGuard } from '../../../../platform/auth/jwt-auth.guard';
 import type { AuthenticatedRequest } from '../../../../platform/auth/authenticated-request.type';
@@ -10,6 +20,7 @@ export class DocumentsController {
   constructor(
     private readonly documentsService: DocumentsService,
     private readonly companyContext: CompanyContextService,
+    private readonly claims: DocumentClaimsService,
   ) {}
 
   private resolveCompanyId(req: AuthenticatedRequest) {
@@ -44,6 +55,32 @@ export class DocumentsController {
       id,
       req.user.userId,
       this.resolveCompanyId(req),
+    );
+  }
+
+  @Get('documents/:id/traceability')
+  traceability(@Param('id') id: string, @Req() req: AuthenticatedRequest) {
+    return this.claims.traceability(
+      id,
+      req.user.userId,
+      this.resolveCompanyId(req),
+    );
+  }
+
+  @Patch('documents/:id/claims/:claimId/review')
+  reviewClaim(
+    @Param('id') id: string,
+    @Param('claimId') claimId: string,
+    @Req() req: AuthenticatedRequest,
+    @Body() review: ReviewDocumentClaimDto,
+  ) {
+    return this.claims.review(
+      id,
+      claimId,
+      req.user.userId,
+      this.resolveCompanyId(req),
+      review.decision,
+      review.note,
     );
   }
 

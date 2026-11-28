@@ -1,3 +1,4 @@
+import type { DocumentRequirementTrace } from '@complianx/contracts/ai-systems';
 import { Prisma } from '@prisma/client';
 import type { DocumentRegulatoryContext } from '../../../../platform/ai/document-output';
 import {
@@ -52,6 +53,10 @@ export const reportProjectSelect = {
     select: {
       id: true,
       versionNumber: true,
+      requirementRows: {
+        select: { id: true, obligationId: true, state: true, score: true },
+        orderBy: { id: 'asc' },
+      },
       packVersion: {
         select: {
           version: true,
@@ -88,8 +93,31 @@ export const reportProjectSelect = {
       applicabilityReason: true,
       status: true,
       approvalState: true,
-      obligation: { select: { title: true, legalReference: true } },
+      obligation: {
+        select: {
+          title: true,
+          legalReference: true,
+          catalogueId: true,
+          trustworthinessPrinciple: true,
+        },
+      },
+      assetLinks: {
+        select: {
+          systemAsset: {
+            select: { id: true, projectId: true, name: true, version: true },
+          },
+        },
+        orderBy: { systemAssetId: 'asc' },
+      },
+      documentationItems: {
+        select: { id: true, projectId: true, title: true, documentType: true },
+        orderBy: { id: 'asc' },
+      },
       _count: { select: { evidence: true } },
+      evidence: {
+        where: { linkType: { in: ['PRIMARY', 'SUPPORTING'] } },
+        select: { artifactId: true },
+      },
     },
   },
   auditEvents: {
@@ -194,4 +222,49 @@ export function resolveDocumentRegulatoryContext(
     reviewIssues,
     obligations,
   };
+}
+
+export function resolveDocumentRequirements(
+  project: ReportProject,
+  availableArtifactIds: Set<string>,
+): DocumentRequirementTrace[] {
+  const assessment = project.assessments[0];
+  const rows = new Map(
+    assessment?.requirementRows.map((row) => [row.obligationId, row]),
+  );
+  return currentReportObligations(project).map((entry) => {
+    const row = rows.get(entry.id);
+    return {
+      obligationId: entry.id,
+      catalogueRequirementId: entry.obligation.catalogueId,
+      title: entry.obligation.title,
+      legalReference: entry.obligation.legalReference,
+      trustworthinessPrinciple: entry.obligation.trustworthinessPrinciple,
+      assets: entry.assetLinks
+        .map(({ systemAsset }) => systemAsset)
+        .filter(({ projectId }) => projectId === project.id)
+        .map(({ id, name, version }) => ({ id, name, version })),
+      documentation: entry.documentationItems
+        .filter(({ projectId }) => projectId === project.id)
+        .map(({ id, title, documentType }) => ({ id, title, documentType })),
+      artifactIds: [
+        ...new Set(
+          entry.evidence.flatMap(({ artifactId }) =>
+            artifactId && availableArtifactIds.has(artifactId)
+              ? [artifactId]
+              : [],
+          ),
+        ),
+      ],
+      assessment:
+        assessment && row
+          ? {
+              id: assessment.id,
+              rowId: row.id,
+              state: row.state,
+              score: row.score,
+            }
+          : null,
+    };
+  });
 }

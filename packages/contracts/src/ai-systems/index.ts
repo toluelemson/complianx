@@ -222,6 +222,77 @@ export type DocumentItem = {
   createdAt: string;
 };
 
+export type DocumentPassageReference = {
+  artifactId: string;
+  version: number;
+  citationKey: string;
+  passageId?: string;
+};
+
+export type DocumentEvidencePassage = DocumentPassageReference & {
+  passageId: string;
+  checksum: string;
+  originalName: string;
+  location: string;
+  text: string;
+  extractedAt: string;
+  reviewStatus: 'APPROVED';
+  requirementIds: string[];
+};
+
+export type DocumentClaimDecision =
+  | 'SUPPORTED'
+  | 'PARTIALLY_SUPPORTED'
+  | 'UNSUPPORTED';
+
+export type DocumentDraftSection = {
+  id: string;
+  title: string;
+  claims: Array<{
+    id: string;
+    text: string;
+    claimType:
+      | 'CUSTOMER_ASSERTION'
+      | 'AI_ASSISTED_EXPLANATION'
+      | 'RECOMMENDATION';
+    supportStatus: 'UNSUPPORTED';
+    requirementIds: string[];
+    evidenceReferences: DocumentPassageReference[];
+  }>;
+  regulatoryReferences: Array<{ reference: string }>;
+  missingInformation: Array<{ description: string }>;
+};
+
+export type DocumentRequirementTrace = {
+  obligationId: string;
+  catalogueRequirementId: string;
+  title: string;
+  legalReference: string | null;
+  trustworthinessPrinciple: string;
+  assets: Array<{ id: string; name: string; version: string | null }>;
+  documentation: Array<{ id: string; title: string; documentType: string }>;
+  artifactIds: string[];
+  assessment: {
+    id: string;
+    rowId: string;
+    state: string;
+    score: number | null;
+  } | null;
+};
+
+export type DocumentTraceability = {
+  requirements: DocumentRequirementTrace[];
+  sections: DocumentDraftSection[];
+  evidence: DocumentEvidencePassage[];
+  decisions: Array<{
+    claimId: string;
+    decision: DocumentClaimDecision;
+    note: string;
+    reviewerId: string;
+    reviewedAt: string;
+  }>;
+};
+
 export type ProjectListItem = {
   id: string;
   name: string;

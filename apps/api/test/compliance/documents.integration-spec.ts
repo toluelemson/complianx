@@ -11,6 +11,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ProjectsService } from '../../src/domains/ai-systems/application/projects/projects.service';
 import { AuditService } from '../../src/domains/audit/application/audit.service';
+import { DocumentClaimsService } from '../../src/domains/evidence/application/documents/document-claims.service';
+import { EvidenceExtractionService } from '../../src/domains/evidence/application/extraction/evidence-extraction.service';
+import type { LlmService } from '../../src/platform/ai/llm.service';
 import { DocumentsService } from '../../src/domains/evidence/application/documents/documents.service';
 import { GeneratorService } from '../../src/domains/reporting/application/report-generation/generator.service';
 import { ReadinessService } from '../../src/domains/reporting/application/readiness/readiness.service';
@@ -31,10 +34,13 @@ const audit = new AuditService(prisma as never);
 
 const llm = {
   modelId: 'fixture-model',
-  generate: jest
+  generateDraft: jest
     .fn()
     .mockImplementation(
-      async (_type, input) => `Fictional draft for ${input.profile.name}`,
+      async (...[, , focus]: Parameters<LlmService['generateDraft']>) => ({
+        markdown: `Fictional draft for ${String((focus('System overview').input.profile as { name: string }).name)}`,
+        sections: [],
+      }),
     ),
 };
 const pdf = {
@@ -55,6 +61,7 @@ const readiness = {
 };
 let generation: GeneratorService;
 let documents: DocumentsService;
+let claims: DocumentClaimsService;
 let storage: LocalFileStorageService;
 const savedMonetization = process.env.MONETIZATION_ENABLED;
 const savedFreeLimit = process.env.FREE_DOCS_PER_MONTH;
@@ -67,6 +74,7 @@ beforeAll(async () => {
   process.env.FREE_DOCS_PER_MONTH = '10';
   storage = new LocalFileStorageService();
   documents = new DocumentsService(prisma as never, projects, storage, audit);
+  claims = new DocumentClaimsService(prisma as never, projects, audit);
   generation = new GeneratorService(
     prisma as never,
     projects,
@@ -79,6 +87,7 @@ beforeAll(async () => {
     }),
     storage,
     audit,
+    new EvidenceExtractionService(prisma as never, storage),
   );
 });
 afterAll(async () => {
@@ -176,9 +185,8 @@ it('preserves approved file bytes through concurrent downloads and regeneration'
   expect(first.version).toBe(1);
   expect(first.sourceSnapshotId).toEqual(expect.any(String));
   expect(first.regulatoryContentVersion).toBe('fixture-pack-1');
-  expect(llm.generate).toHaveBeenLastCalledWith(
+  expect(llm.generateDraft).toHaveBeenLastCalledWith(
     'technical',
-    expect.anything(),
     expect.objectContaining({
       category: 'HIGH_RISK',
       reviewStatus: 'PENDING',
@@ -186,7 +194,7 @@ it('preserves approved file bytes through concurrent downloads and regeneration'
       operatorRoles: ['provider'],
       missingInformation: ['Signed performance tests'],
     }),
-    [],
+    expect.any(Function),
   );
   await documents.submitReview(first.id, owner.id, company.id);
   const approved = await documents.approve(first.id, reviewer.id, company.id);
@@ -326,4 +334,182 @@ it('returns a missing file error without repairing or modifying the version', as
   expect(
     await prisma.document.findUnique({ where: { id: missing.id } }),
   ).toEqual(missing);
+});
+
+it('grounds a claim in an exact approved passage and records a human review', async () => {
+  const { project, owner, reviewer, outsider, company, otherCompany } =
+    await fixture();
+  const section = await prisma.section.create({
+    data: {
+      projectId: project.id,
+      name: 'human_oversight',
+      content: { roles: 'Synthetic queue reviewer' },
+    },
+  });
+  async function evidence(
+    filename: string,
+    text: string,
+    version: number,
+    expiresAt: Date | null,
+  ) {
+    const bytes = Buffer.from(text);
+    const storedName = `${randomUUID()}.txt`;
+    await storage.write('artifacts', storedName, bytes);
+    return prisma.sectionArtifact.create({
+      data: {
+        sectionId: section.id,
+        projectId: project.id,
+        uploadedById: owner.id,
+        originalName: filename,
+        storedName,
+        mimeType: 'text/plain',
+        size: bytes.length,
+        checksum: createHash('sha256').update(bytes).digest('hex'),
+        citationKey: randomUUID(),
+        version,
+        status: 'APPROVED',
+        reviewedAt: new Date(),
+        reviewedById: reviewer.id,
+        expiresAt,
+      },
+    });
+  }
+  const approved = await evidence(
+    'oversight-record.txt',
+    'Reviewer checked the proposed route.',
+    1,
+    null,
+  );
+  await evidence(
+    'expired-record.txt',
+    'Expired oversight instruction.',
+    2,
+    new Date(0),
+  );
+  llm.generateDraft.mockImplementationOnce(
+    async (...[, , focus]: Parameters<LlmService['generateDraft']>) => {
+      const scoped = focus('Human oversight');
+      expect(scoped.evidence).toHaveLength(1);
+      expect(scoped.evidence[0]).toMatchObject({
+        artifactId: approved.id,
+        passageId: 'p1',
+      });
+      return {
+        markdown: 'Fixture draft for review',
+        sections: [
+          {
+            id: 'human-oversight',
+            title: 'Human oversight',
+            regulatoryReferences: [],
+            missingInformation: [],
+            claims: [
+              {
+                id: 'human-oversight:1',
+                text: 'A reviewer checked the route.',
+                claimType: 'CUSTOMER_ASSERTION',
+                supportStatus: 'UNSUPPORTED',
+                requirementIds: [],
+                evidenceReferences: [
+                  {
+                    artifactId: approved.id,
+                    version: approved.version,
+                    citationKey: approved.citationKey,
+                    passageId: 'p1',
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+    },
+  );
+  const [document] = await generation.generate(
+    project.id,
+    owner.id,
+    ['technical_doc'],
+    'grounded',
+    { companyId: company.id },
+  );
+  const trace = await claims.traceability(document.id, owner.id, company.id);
+  expect(trace.evidence).toEqual([
+    expect.objectContaining({
+      artifactId: approved.id,
+      checksum: approved.checksum,
+      location: 'Line 1',
+      text: 'Reviewer checked the proposed route.',
+      version: 1,
+    }),
+  ]);
+  await expect(
+    claims.traceability(document.id, outsider.id, otherCompany.id),
+  ).rejects.toBeInstanceOf(ForbiddenException);
+  await expect(
+    documents.approve(document.id, reviewer.id, company.id),
+  ).rejects.toMatchObject({
+    response: expect.objectContaining({ code: 'CLAIMS_REVIEW_REQUIRED' }),
+  });
+  await expect(
+    claims.review(
+      document.id,
+      'human-oversight:1',
+      owner.id,
+      company.id,
+      'SUPPORTED',
+      'Owner note',
+    ),
+  ).rejects.toBeInstanceOf(ForbiddenException);
+  await expect(
+    claims.review(
+      document.id,
+      'human-oversight:1',
+      reviewer.id,
+      company.id,
+      'SUPPORTED',
+      'I checked the exact source passage',
+    ),
+  ).resolves.toMatchObject({ decision: 'SUPPORTED' });
+  await prisma.sectionArtifact.update({
+    where: { id: approved.id },
+    data: { expiresAt: new Date(0) },
+  });
+  await expect(
+    documents.approve(document.id, reviewer.id, company.id),
+  ).rejects.toMatchObject({
+    response: expect.objectContaining({ code: 'CLAIM_EVIDENCE_STALE' }),
+  });
+  await expect(
+    claims.review(
+      document.id,
+      'human-oversight:1',
+      reviewer.id,
+      company.id,
+      'SUPPORTED',
+      'Attempted confirmation',
+    ),
+  ).rejects.toBeInstanceOf(ConflictException);
+  await expect(
+    claims.review(
+      document.id,
+      'human-oversight:1',
+      reviewer.id,
+      company.id,
+      'UNSUPPORTED',
+      'Evidence expired',
+    ),
+  ).resolves.toMatchObject({
+    decision: 'UNSUPPORTED',
+    reviewerId: reviewer.id,
+  });
+  await expect(
+    documents.approve(document.id, reviewer.id, company.id),
+  ).resolves.toMatchObject({ approvalState: 'APPROVED' });
+  expect(
+    (await claims.traceability(document.id, reviewer.id, company.id)).decisions,
+  ).toEqual([
+    expect.objectContaining({
+      decision: 'UNSUPPORTED',
+      note: 'Evidence expired',
+    }),
+  ]);
 });

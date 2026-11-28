@@ -1,3 +1,4 @@
+import type { DocumentDraftSection } from '@complianx/contracts/ai-systems';
 import { Injectable, Logger } from '@nestjs/common';
 import axios, { type AxiosInstance } from 'axios';
 import { ConfigService } from '@nestjs/config';
@@ -12,10 +13,15 @@ import {
   TechnicalOverviewOutput,
 } from './document-output';
 
-export const DOCUMENT_PROMPT_VERSION = 'document-draft-2';
+export const DOCUMENT_PROMPT_VERSION = 'document-draft-3';
 
 type DocumentMode = 'technical' | 'model_card' | 'risk' | 'nist_rmf';
 type GenerationMode = DocumentMode | 'section_helper';
+export type DocumentSectionContext = {
+  input: Record<string, unknown>;
+  regulatory: DocumentRegulatoryContext;
+  evidence: DocumentEvidenceReference[];
+};
 
 const technicalSections = [
   'System overview',
@@ -107,67 +113,111 @@ export class LlmService {
     regulatory: DocumentRegulatoryContext = unavailableClassification,
     evidence: DocumentEvidenceReference[] = [],
   ): Promise<string> {
-    if (!this.client) {
-      if (mode !== 'section_helper') throw new LlmConfigurationError();
-      return 'LLM suggestions are disabled in this environment.';
+    if (mode !== 'section_helper') {
+      const result = await this.generateDraft(mode, regulatory, () => ({
+        input,
+        regulatory,
+        evidence,
+      }));
+      return result.markdown;
     }
+    if (!this.client)
+      return 'LLM suggestions are disabled in this environment.';
     try {
-      if (mode === 'section_helper') {
-        return await this.requestText(
-          'Help the user complete an AI governance form.',
-          'Return JSON with a short summary and a fields object keyed by the target form fields. ' +
-            JSON.stringify(input),
-        );
-      }
+      return await this.requestText(
+        'Help the user complete an AI governance form.',
+        'Return JSON with a short summary and a fields object keyed by the target form fields. ' +
+          JSON.stringify(input),
+      );
+    } catch (error) {
+      const status = (error as { response?: { status?: number } }).response
+        ?.status;
+      if (status === 401 || status === 403)
+        return 'AI suggestions are temporarily unavailable.';
+      throw error;
+    }
+  }
 
-      const sections = documentSections[mode];
-      const draft = [
-        '> Draft for human review. Source assertions, AI-assisted explanations, and recommendations require verification.',
-        '',
-      ];
-      if (mode === 'technical')
-        draft.push(...this.renderClassification(regulatory));
-      const context = JSON.stringify({ input, regulatory, evidence });
+  async generateDraft(
+    mode: DocumentMode,
+    regulatory: DocumentRegulatoryContext,
+    focus: (title: string) => DocumentSectionContext,
+  ): Promise<{ markdown: string; sections: DocumentDraftSection[] }> {
+    if (!this.client) throw new LlmConfigurationError();
+    try {
+      const titles = documentSections[mode];
+      const sections: DocumentDraftSection[] = [];
       const concurrency = 3;
-      for (let index = 0; index < sections.length; index += concurrency) {
+      for (let index = 0; index < titles.length; index += concurrency) {
         const batch = await Promise.all(
-          sections.slice(index, index + concurrency).map(async (title) => ({
-            title,
-            section: await this.generateSection(
+          titles.slice(index, index + concurrency).map(async (title) => {
+            const id = title
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, '-')
+              .replace(/-$/, '');
+            const context = focus(title);
+            const response = await this.generateSection(
               mode,
               title,
-              context,
-              regulatory,
-              evidence,
-            ),
-          })),
+              JSON.stringify(context),
+              context.regulatory,
+              context.evidence,
+            );
+            return {
+              id,
+              title,
+              claims: response.claims.map((claim, index) => ({
+                ...claim,
+                id: `${id}:${index + 1}`,
+              })),
+              regulatoryReferences: response.regulatoryReferences,
+              missingInformation: [
+                ...response.missingInformation,
+                ...(context.input.evidenceGap === null ||
+                typeof context.input.evidenceGap !== 'string'
+                  ? []
+                  : [{ description: context.input.evidenceGap }]),
+              ],
+            };
+          }),
         );
-        for (const { title, section } of batch)
-          draft.push(...this.renderSection(title, section));
+        sections.push(...batch);
       }
-      return draft.join('\n');
+      return {
+        markdown: this.renderDraft(mode, regulatory, sections),
+        sections,
+      };
     } catch (error) {
       const status = (error as { response?: { status?: number } }).response
         ?.status;
       if (status === 401 || status === 403) {
         this.logger.warn(`LLM credentials were rejected for ${mode}`);
-        if (mode === 'section_helper')
-          return 'AI suggestions are temporarily unavailable.';
         throw new LlmAuthenticationError();
       }
       this.logger.error(
         `LLM generation failed for ${mode} (provider status: ${status ?? 'unknown'})`,
       );
-      if (
-        mode !== 'section_helper' &&
-        !(error instanceof LlmDocumentOutputError)
-      ) {
-        throw new Error(
-          'The document model provider was unavailable. Retry generation.',
-        );
-      }
-      throw error;
+      if (error instanceof LlmDocumentOutputError) throw error;
+      throw new Error(
+        'The document model provider was unavailable. Retry generation.',
+      );
     }
+  }
+
+  renderDraft(
+    mode: DocumentMode,
+    regulatory: DocumentRegulatoryContext,
+    sections: DocumentDraftSection[],
+  ) {
+    const draft = [
+      '> Draft for human review. Source assertions, AI-assisted explanations, and recommendations require verification.',
+      '',
+    ];
+    if (mode === 'technical')
+      draft.push(...this.renderClassification(regulatory));
+    for (const section of sections)
+      draft.push(...this.renderSection(section.title, section));
+    return draft.join('\n');
   }
 
   private async generateSection(
@@ -190,7 +240,7 @@ export class LlmService {
       'Return only JSON with exactly these keys: claims, regulatoryReferences, missingInformation.',
       'claims is an array of objects with text, claimType, supportStatus, requirementIds, and evidenceReferences.',
       'claimType must be CUSTOMER_ASSERTION, AI_ASSISTED_EXPLANATION, or RECOMMENDATION. Set supportStatus to UNSUPPORTED pending review.',
-      'Add only supplied requirement IDs and evidence references with exact artifactId, version, and citationKey. A reference is a lead for review.',
+      'Add only supplied requirement IDs and evidence references. Copy artifactId, version, citationKey, and passageId exactly, including passageId when supplied. A reference identifies a passage for human review.',
       'regulatoryReferences is an array of objects with reference equal to a supplied legal reference. Put legal references in that array only.',
       'missingInformation is an array of objects with description. Use empty arrays when information is unavailable. Keep claims concise and grounded.',
     ].join(' ');
@@ -268,7 +318,7 @@ export class LlmService {
     return lines;
   }
 
-  private renderSection(title: string, section: GeneratedDocumentSection) {
+  private renderSection(title: string, section: DocumentDraftSection) {
     const labels = {
       CUSTOMER_ASSERTION: 'Customer assertion',
       AI_ASSISTED_EXPLANATION: 'AI-assisted explanation',
@@ -279,8 +329,8 @@ export class LlmService {
       '',
       ...section.claims.map((claim) => {
         const related = claim.evidenceReferences.map(
-          ({ citationKey, version }) =>
-            `${asMarkdownText(citationKey)} v${version}`,
+          ({ citationKey, version, passageId }) =>
+            `${asMarkdownText(citationKey)} v${version}${passageId ? ` / ${asMarkdownText(passageId)}` : ''}`,
         );
         return (
           `- **${labels[claim.claimType]} (unverified):** ${asMarkdownText(claim.text)}` +
