@@ -12,6 +12,7 @@ import { worker } from '@aikirun/worker';
 import { task, workflow } from '@aikirun/workflow';
 import { serve } from 'srvx';
 import { reportGenerationV2 } from '../src/report-generation-v2.workflow.js';
+import { reportGenerationJobs } from '../src/report-generation-jobs.js';
 
 const url = process.env.TEST_AIKI_DATABASE_URL;
 if (!url)
@@ -159,7 +160,13 @@ test(
           request.headers.get('authorization'),
           'Bearer stage-fixture-token',
         );
-        assert.equal(request.headers.get('x-generation-id'), generationId);
+        if (request.headers.get('x-generation-id') !== generationId) {
+          // A previous test run may have left an interrupted fixture in this database.
+          return Response.json(
+            { code: 'GENERATION_SCOPE_MISMATCH' },
+            { status: 403 },
+          );
+        }
         const stage = new URL(request.url).pathname.split('/').at(-1)!;
         const {
           sectionId = '',
@@ -271,7 +278,7 @@ test(
             API_INTERNAL_URL: api.url,
             AIKI_SERVICE_TOKEN: 'stage-fixture-token',
           },
-          stdio: ['ignore', 'ignore', 'inherit'],
+          stdio: 'ignore',
         },
       );
     let running = startWorker();
@@ -351,5 +358,115 @@ test(
       await runtime.stop();
       await Promise.all([endpoint.close(true), api.close(true)]);
     }
+  },
+);
+
+test(
+  'private job routes pin V2 settings across duplicate starts and scope status and cancellation',
+  { timeout: 25_000 },
+  async () => {
+    const instance = server({
+      db: database({ provider: 'pg', url }),
+      timerPriorityQueue: inMemoryTimerPriorityQueue(),
+    });
+    const connection = client({ handler: instance.handler });
+    const policy = {
+      sectionConcurrency: 2,
+      sectionAttempts: 3,
+      timeoutMs: 120_000,
+    };
+    const token = 'private-job-test-token';
+    const handler = reportGenerationJobs(connection, token, policy);
+    const changed = reportGenerationJobs(connection, token, {
+      ...policy,
+      sectionConcurrency: 1,
+    });
+    const reference = {
+      generationId: randomUUID(),
+      attempt: 1,
+      projectId: 'project-1',
+      operationId: 'operation-1',
+    };
+    const body = {
+      ...reference,
+      workflowVersion: '2.0.0',
+      userId: 'test-user',
+      companyId: 'test-company',
+      documentTypes: ['model_card'],
+    };
+    const request = (suffix: string, input: object, auth = token) =>
+      new Request(
+        `http://private.example.invalid/jobs/report-generation${suffix}`,
+        {
+          method: 'POST',
+          body: JSON.stringify(input),
+          headers: {
+            authorization: `Bearer ${auth}`,
+            'content-type': 'application/json',
+          },
+        },
+      );
+    assert.equal(
+      (await handler(request('', body, 'incorrect-token'))).status,
+      401,
+    );
+    assert.equal(
+      (await handler(request('', { ...body, attempt: 0 }))).status,
+      400,
+    );
+    const missing = await handler(request('/status', reference));
+    assert.equal(missing.status, 404);
+    assert.deepEqual(await missing.json(), { code: 'RUN_NOT_FOUND' });
+
+    const accepted = await handler(request('', body));
+    assert.equal(accepted.status, 202);
+    const receipt = await accepted.json();
+    assert.equal(receipt.workflowVersion, '2.0.0');
+    const duplicate = await changed(request('', body));
+    assert.equal(duplicate.status, 202);
+    assert.deepEqual(await duplicate.json(), receipt);
+    const run = await reportGenerationV2.getHandleByReferenceId(
+      connection,
+      `${reference.generationId}:1`,
+    );
+    assert.deepEqual(run.run.input, { ...reference, ...policy });
+    assert.equal(
+      (await handler(request('', { ...body, projectId: 'wrong-tenant' })))
+        .status,
+      409,
+    );
+    assert.equal(
+      (
+        await handler(
+          request('/status', {
+            ...reference,
+            operationId: 'different-operation',
+          }),
+        )
+      ).status,
+      404,
+    );
+    assert.equal(
+      (
+        await handler(
+          request('/cancel', { ...reference, projectId: 'wrong-tenant' }),
+        )
+      ).status,
+      404,
+    );
+    assert.equal(
+      (await handler(request('/cancel', reference, 'incorrect-token'))).status,
+      401,
+    );
+    assert.deepEqual(
+      await (await handler(request('/status', reference))).json(),
+      { ...receipt, state: 'active' },
+    );
+    assert.equal((await handler(request('/cancel', reference))).status, 204);
+    assert.equal((await handler(request('/cancel', reference))).status, 204);
+    assert.deepEqual(
+      await (await handler(request('/status', reference))).json(),
+      { ...receipt, state: 'cancelled' },
+    );
   },
 );

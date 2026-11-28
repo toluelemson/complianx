@@ -241,6 +241,7 @@ model DocumentGenerationRun {
   totalSections      Int
   attempt            Int                     @default(1)
   workerRunId        String?
+  workerCheckedAt    DateTime?
   workflowVersion    String                  @default("1.0.0")
   state              DocumentGenerationState @default(QUEUED)
   phase              DocumentGenerationPhase @default(QUEUED)

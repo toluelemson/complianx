@@ -237,16 +237,23 @@ export class StagedReportGenerationService {
       const current = await this.lock(tx, run);
       if (current.state === 'COMPLETED') return;
       this.requirePhase(current, 'RESOLVING_OBLIGATIONS');
+      const sections = documents.flatMap(({ documentType, sections }) =>
+        sections.map((sectionId) => ({
+          generationId: current.id,
+          type: documentType,
+          sectionId,
+        })),
+      );
       await tx.documentGenerationSection.createMany({
-        data: documents.flatMap(({ documentType, sections }) =>
-          sections.map((sectionId) => ({
-            generationId: current.id,
-            type: documentType,
-            sectionId,
-          })),
-        ),
+        data: sections,
         skipDuplicates: true,
       });
+      if (current.totalSections !== sections.length) {
+        await tx.documentGenerationRun.update({
+          where: { id: current.id },
+          data: { totalSections: sections.length },
+        });
+      }
       await this.setPhase(tx, current, 'GENERATING');
     });
     return { documents };
@@ -501,7 +508,7 @@ export class StagedReportGenerationService {
     const saved = await this.prisma.documentGenerationDraft.findUnique({
       where: { operationKey: key, projectId: run.projectId, type },
     });
-    await this.advance(run, 'ASSEMBLING');
+    await this.advance(run, 'ASSEMBLING', !saved);
     if (saved) return { contentId: this.contentId(saved) };
     const plan = this.sectionPlan(run, inputs).find(
       (document) => document.documentType === type,
@@ -559,7 +566,7 @@ export class StagedReportGenerationService {
       });
       const published = await this.published(tx, run, type);
       if (published) return { id: existing?.id ?? published.id };
-      this.requirePhase(current, 'ASSEMBLING');
+      this.requirePhase(current, 'PREPARING');
       if (existing?.result) {
         await this.setPhase(tx, current, 'RENDERING');
         return { id: existing.id };
@@ -588,7 +595,7 @@ export class StagedReportGenerationService {
         create: { ...tag, ...data },
         update: data,
       });
-      await this.setPhase(tx, current, 'RENDERING');
+      await this.setPhase(tx, current, 'RENDERING', true);
       return {
         id: reserved.id,
         documentId: reserved.documentId,
@@ -614,7 +621,7 @@ export class StagedReportGenerationService {
     try {
       await this.prisma.$transaction(async (tx) => {
         const current = await this.lock(tx, run);
-        this.requirePhase(current, 'RENDERING');
+        this.requirePhase(current, 'PREPARING');
         const written = await tx.documentGenerationRender.updateMany({
           where: { id: claim.id, leaseToken },
           data: {
@@ -681,7 +688,7 @@ export class StagedReportGenerationService {
             documentId: duplicate.id,
             version: duplicate.version,
           };
-        this.requirePhase(current, 'RENDERING');
+        this.requirePhase(current, 'PREPARING');
         const stored = await tx.documentGenerationRender.findFirst({
           where: {
             id: candidate.id,
@@ -1043,12 +1050,13 @@ export class StagedReportGenerationService {
   private async advance(
     run: DocumentGenerationRun,
     phase: DocumentGenerationPhase,
+    replacePhase = false,
   ) {
     await this.prisma.$transaction(async (tx) => {
       const current = await this.lock(tx, run);
       if (current.state === 'COMPLETED') return;
       this.requirePhase(current, 'PREPARING');
-      await this.setPhase(tx, current, phase);
+      await this.setPhase(tx, current, phase, replacePhase);
     });
   }
 
@@ -1056,12 +1064,14 @@ export class StagedReportGenerationService {
     tx: Prisma.TransactionClient,
     run: DocumentGenerationRun,
     phase: DocumentGenerationPhase,
+    replacePhase = false,
   ) {
     await tx.documentGenerationRun.update({
       where: { id: run.id },
       data: {
         updatedAt: new Date(),
         phase:
+          replacePhase ||
           phaseOrder.indexOf(run.phase) < phaseOrder.indexOf(phase)
             ? phase
             : undefined,

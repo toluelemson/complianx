@@ -6,7 +6,7 @@ const phaseLabels: Record<DocumentGenerationRun['phase'], string> = {
   PREPARING: 'Checking inputs',
   SNAPSHOTTING: 'Capturing inputs',
   RESOLVING_OBLIGATIONS: 'Resolving requirements',
-  GENERATING: 'Preparing sections',
+  GENERATING: 'Generating sections',
   VALIDATING: 'Validating sections',
   ASSEMBLING: 'Assembling document',
   RENDERING: 'Rendering files',
@@ -15,7 +15,24 @@ const phaseLabels: Record<DocumentGenerationRun['phase'], string> = {
 };
 
 const failures: Record<string, string> = {
-  INVALID_DOCUMENT_OUTPUT: 'A section failed validation.',
+  INVALID_DOCUMENT_OUTPUT:
+    'A section failed validation. Review the inputs and resume.',
+  DOCUMENT_VALIDATION_FAILED:
+    'Saved section data failed validation. Contact the workspace administrator.',
+  MODEL_CONFIGURATION:
+    'Ask your administrator to check the model service configuration.',
+  MODEL_UNAVAILABLE:
+    'The model service is temporarily unavailable. Resume when it recovers.',
+  UPSTREAM_RATE_LIMITED:
+    'The model service limited requests. Wait before resuming.',
+  RENDER_FAILED:
+    'Export rendering failed. Resume to reuse the prepared sections.',
+  RENDER_CONFLICT:
+    'The document changed during rendering. Resume to render against the latest version.',
+  FINALIZATION_FAILED:
+    'The version could not be saved. Resume to retry publication.',
+  GENERATION_SCOPE_MISMATCH:
+    'This workspace no longer has access to the generation inputs.',
   QUEUE_UNAVAILABLE: 'The generation worker was unavailable.',
   WORKER_INTERRUPTED: 'The generation worker stopped responding.',
   READINESS_BLOCKED: 'Required project information is missing.',
@@ -89,16 +106,27 @@ export function DocumentGenerationProgress({
                     : (failures[run.failureCode ?? ''] ??
                       'Generation could not finish.')}
               {' · '}
-              {run.completedSections} of {run.totalSections} sections ·{' '}
+              {run.completedSections} of {run.totalSections} sections
+              {run.failedSections > 0 && ` · ${run.failedSections} failed`}
+              {' · '}
               {run.completedDocuments} saved{' '}
               {run.completedDocuments === 1 ? 'version' : 'versions'}
             </p>
             {running && (
               <progress
                 className="mt-2 block w-full accent-emerald-600"
-                aria-label={`Sections prepared for ${labels}`}
-                max={run.totalSections}
-                value={run.completedSections}
+                aria-label={`Generation progress for ${labels}`}
+                max={100}
+                value={
+                  run.progress ??
+                  Math.min(
+                    99,
+                    Math.round(
+                      (100 * run.completedSections) /
+                        Math.max(1, run.totalSections),
+                    ),
+                  )
+                }
               />
             )}
           </div>

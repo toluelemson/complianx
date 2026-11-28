@@ -195,14 +195,23 @@ describe('document generation', () => {
     mockedApi.listDocumentGenerationRuns.mockResolvedValue([
       {
         id: 'incomplete-qa-run',
+        runId: 'worker-qa-run',
+        workflowVersion: '2.0.0',
         operationId: 'test-op',
         documentTypes: ['model_card'],
         sectionId: null,
         state: 'FAILED',
         phase: 'GENERATING',
         attempt: 1,
+        sections: [
+          { documentType: 'model_card', sectionId: 'scope', state: 'FAILED' },
+        ],
         completedSections: 2,
         totalSections: 5,
+        failedSections: 1,
+        pendingSections: 2,
+        runningSections: 0,
+        progress: 40,
         completedDocuments: 0,
         failureCode: 'INVALID_DOCUMENT_OUTPUT',
         usage: {
@@ -219,7 +228,7 @@ describe('document generation', () => {
     fireEvent.click(
       await screen.findByRole('button', { name: 'Review & Generate' }),
     );
-    expect(await screen.findByText(/2 of 5 sections/)).toBeVisible();
+    expect(await screen.findByText(/2 of 5 sections · 1 failed/)).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Resume generation' }));
     await waitFor(() =>
       expect(mockedApi.manageDocumentGenerationRun).toHaveBeenCalledWith(
@@ -229,6 +238,49 @@ describe('document generation', () => {
       ),
     );
     expect(mockedApi.regenerateProjectDocument).not.toHaveBeenCalled();
+  });
+
+  it('shows the server generation progress and current stage on a fresh project visit', async () => {
+    mockedApi.listDocumentGenerationRuns.mockResolvedValue([
+      {
+        id: 'still-rendering',
+        runId: 'worker-progress-1',
+        workflowVersion: '2.0.0',
+        operationId: 'model-render',
+        documentTypes: ['model_card'],
+        sectionId: null,
+        state: 'RUNNING',
+        phase: 'RENDERING',
+        attempt: 1,
+        sections: [],
+        completedSections: 5,
+        totalSections: 5,
+        failedSections: 0,
+        pendingSections: 0,
+        runningSections: 0,
+        completedDocuments: 0,
+        progress: 99,
+        failureCode: null,
+        usage: {
+          modelCalls: 3,
+          inputTokens: 100,
+          outputTokens: 20,
+          estimatedCostUsd: null,
+        },
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+    ]);
+    renderPage();
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Review & Generate' }),
+    );
+    const progress = await screen.findByRole('progressbar', {
+      name: 'Generation progress for Model Card',
+    });
+    expect(progress).toHaveAttribute('value', '99');
+    expect(
+      screen.getByText(/Rendering files · 5 of 5 sections · 0 saved versions/),
+    ).toBeVisible();
   });
 
   it('queues a new draft for the selected document version', async () => {

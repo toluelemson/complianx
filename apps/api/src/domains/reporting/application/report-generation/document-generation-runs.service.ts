@@ -2,6 +2,10 @@ import type {
   DocumentDraftSection,
   DocumentGenerationRun as RunSummary,
 } from '@complianx/contracts/ai-systems';
+import type {
+  GenerationReference,
+  ReportGenerationReceipt,
+} from '@complianx/contracts/report-generation';
 import {
   ConflictException,
   ForbiddenException,
@@ -25,11 +29,19 @@ import { getDocumentDefinition } from './document-templates';
 import { resolveDocumentTypes } from './document-types';
 import {
   ReportGenerationQueueService,
+  ReportQueueUnavailable,
   type ReportGenerationJob,
 } from './report-generation-queue.service';
 
 const activeStates = ['QUEUED', 'RUNNING'] as const;
 const RUN_LEASE_MS = 6 * 60 * 1000;
+const WORKER_CHECK_INTERVAL_MS = 30_000;
+type RunScope = { projectId: string; companyId: string; userId: string };
+
+function generationReference(run: DocumentGenerationRun): GenerationReference {
+  const { id, projectId, operationId, attempt } = run;
+  return { generationId: id, projectId, operationId, attempt };
+}
 
 export function documentReservationKey(
   operationKey: string,
@@ -114,6 +126,7 @@ export class DocumentGenerationRunsService {
           sectionId: job.sectionId,
           replacementText: job.replacementText,
           documentTypes,
+          workflowVersion: this.queue.workflowVersion,
           totalSections: job.sectionId
             ? 1
             : documentTypes.reduce(
@@ -135,14 +148,19 @@ export class DocumentGenerationRunsService {
     companyId: string,
   ): Promise<RunSummary[]> {
     await this.projects.assertOwnership(projectId, userId, companyId);
-    await this.expireStalled(projectId);
+    await this.reconcileStalled({ projectId, companyId, userId });
     const runs = await this.prisma.documentGenerationRun.findMany({
       where: { projectId, companyId, userId },
       orderBy: { updatedAt: 'desc' },
       take: 12,
       include: {
         sections: {
+          orderBy: [{ type: 'asc' }, { sectionId: 'asc' }],
           select: {
+            type: true,
+            sectionId: true,
+            state: true,
+            leaseUntil: true,
             modelCalls: true,
             unpricedCalls: true,
             inputTokens: true,
@@ -152,61 +170,98 @@ export class DocumentGenerationRunsService {
         },
       },
     });
-    const ids = runs.map(({ id }) => id);
-    const [saved, documents] = await Promise.all([
-      this.prisma.documentGenerationSection.groupBy({
-        where: { generationId: { in: ids }, section: { not: Prisma.DbNull } },
-        by: ['generationId'],
-        _count: { _all: true },
-      }),
-      this.prisma.document.groupBy({
-        where: {
-          projectId,
-          operationId: { in: runs.map(({ operationId }) => operationId) },
-        },
-        by: ['operationId'],
-        _count: { _all: true },
-      }),
-    ]);
-    const savedByRun = new Map(
-      saved.map((row) => [row.generationId, row._count._all]),
-    );
-    const documentsByRun = new Map(
+    const documents = await this.prisma.document.groupBy({
+      where: {
+        projectId,
+        operationId: { in: runs.map(({ operationId }) => operationId) },
+      },
+      by: ['operationId'],
+      _count: { _all: true },
+    });
+    const byOperation = new Map(
       documents.map((row) => [row.operationId, row._count._all]),
     );
-    return runs.map((run) => ({
-      id: run.id,
-      operationId: run.operationId,
-      documentTypes: run.documentTypes,
-      sectionId: run.sectionId,
-      attempt: run.attempt,
-      state: run.state,
-      phase: run.phase,
-      completedSections:
+    const now = Date.now();
+    return runs.map((run) => {
+      const sections = run.sections.map(
+        ({ type, sectionId, state, leaseUntil }) => ({
+          documentType: type,
+          sectionId,
+          state:
+            state === 'RUNNING' &&
+            (run.state !== 'RUNNING' ||
+              !leaseUntil ||
+              leaseUntil.getTime() <= now)
+              ? ('PENDING' as const)
+              : state,
+        }),
+      );
+      const completedSections =
         run.state === 'COMPLETED'
           ? run.totalSections
-          : (savedByRun.get(run.id) ?? 0),
-      totalSections: run.totalSections,
-      completedDocuments: documentsByRun.get(run.operationId) ?? 0,
-      failureCode: run.failureCode,
-      usage: {
-        modelCalls: run.sections.reduce((sum, row) => sum + row.modelCalls, 0),
-        inputTokens: run.sections.reduce(
-          (sum, row) => sum + row.inputTokens,
-          0,
-        ),
-        outputTokens: run.sections.reduce(
-          (sum, row) => sum + row.outputTokens,
-          0,
-        ),
-        estimatedCostUsd:
-          run.sections.some((row) => row.modelCalls) &&
-          run.sections.every((row) => !row.unpricedCalls)
-            ? run.sections.reduce((sum, row) => sum + row.estimatedCostUsd, 0)
-            : null,
-      },
-      updatedAt: run.updatedAt.toISOString(),
-    }));
+          : sections.filter(({ state }) => state === 'COMPLETED').length;
+      const failedSections = sections.filter(
+        ({ state }) => state === 'FAILED',
+      ).length;
+      const runningSections = sections.filter(
+        ({ state }) => state === 'RUNNING',
+      ).length;
+      const pendingSections = Math.max(
+        0,
+        run.totalSections -
+          completedSections -
+          failedSections -
+          runningSections,
+      );
+      return {
+        id: run.id,
+        runId: run.workerRunId === run.id ? null : run.workerRunId,
+        workflowVersion: run.workflowVersion === '2.0.0' ? '2.0.0' : '1.0.0',
+        operationId: run.operationId,
+        documentTypes: run.documentTypes,
+        sectionId: run.sectionId,
+        attempt: run.attempt,
+        state: run.state,
+        phase: run.phase,
+        sections,
+        completedSections,
+        failedSections,
+        runningSections,
+        pendingSections,
+        totalSections: run.totalSections,
+        progress:
+          run.state === 'COMPLETED'
+            ? 100
+            : Math.min(
+                99,
+                Math.round(
+                  (100 * completedSections) / Math.max(1, run.totalSections),
+                ),
+              ),
+        completedDocuments: byOperation.get(run.operationId) ?? 0,
+        failureCode: run.failureCode,
+        usage: {
+          modelCalls: run.sections.reduce(
+            (sum, row) => sum + row.modelCalls,
+            0,
+          ),
+          inputTokens: run.sections.reduce(
+            (sum, row) => sum + row.inputTokens,
+            0,
+          ),
+          outputTokens: run.sections.reduce(
+            (sum, row) => sum + row.outputTokens,
+            0,
+          ),
+          estimatedCostUsd:
+            run.sections.some((row) => row.modelCalls) &&
+            run.sections.every((row) => !row.unpricedCalls)
+              ? run.sections.reduce((sum, row) => sum + row.estimatedCostUsd, 0)
+              : null,
+        },
+        updatedAt: run.updatedAt.toISOString(),
+      };
+    });
   }
 
   async retry(
@@ -216,7 +271,7 @@ export class DocumentGenerationRunsService {
     companyId: string,
   ) {
     await this.projects.assertOwnership(projectId, userId, companyId);
-    await this.expireStalled(projectId);
+    await this.reconcileStalled({ projectId, companyId, userId });
     const run = await this.prisma.$transaction(async (tx) => {
       const previous = await this.find(tx, projectId, id, userId, companyId);
       if (!['FAILED', 'CANCELLED'].includes(previous.state)) {
@@ -229,6 +284,7 @@ export class DocumentGenerationRunsService {
           phase: 'QUEUED',
           attempt: { increment: 1 },
           workerRunId: null,
+          workerCheckedAt: null,
           failureCode: null,
         },
       });
@@ -236,6 +292,25 @@ export class DocumentGenerationRunsService {
         throw new ConflictException(
           'The generation state changed. Refresh and try again.',
         );
+      if (previous.workflowVersion === '2.0.0') {
+        await tx.documentGenerationSection.updateMany({
+          where: { generationId: id, state: { in: ['RUNNING', 'FAILED'] } },
+          data: { state: 'PENDING', failureCode: null },
+        });
+        const exhausted = await tx.documentGenerationRender.findMany({
+          where: { generationId: id, revision: 4, stale: true },
+          select: { type: true },
+        });
+        if (exhausted.length) {
+          await tx.documentGenerationRender.deleteMany({
+            where: {
+              generationId: id,
+              type: { in: exhausted.map(({ type }) => type) },
+              stale: true,
+            },
+          });
+        }
+      }
       return this.find(tx, projectId, id, userId, companyId);
     });
     return this.dispatch(run);
@@ -248,10 +323,10 @@ export class DocumentGenerationRunsService {
     companyId: string,
   ) {
     await this.projects.assertOwnership(projectId, userId, companyId);
-    await this.prisma.$transaction(async (tx) => {
+    const stopped = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "Project" WHERE id = ${projectId} FOR UPDATE`;
       const run = await this.find(tx, projectId, id, userId, companyId);
-      if (run.state === 'CANCELLED') return;
+      if (run.state === 'CANCELLED') return run;
       if (!activeStates.some((state) => state === run.state))
         throw new ConflictException('This generation has already stopped.');
       const published = await tx.document.count({
@@ -268,7 +343,15 @@ export class DocumentGenerationRunsService {
       if (!cancelled.count)
         throw new ConflictException('This generation has already stopped.');
       await releaseDocumentReservations(tx, run);
+      return run;
     });
+    if (stopped.workflowVersion === '2.0.0') {
+      // Local fencing and quota release have already committed. A late worker
+      // request cannot save a result even if the cancel acknowledgement is lost.
+      await this.queue
+        .cancel(generationReference(stopped))
+        .catch(() => undefined);
+    }
   }
 
   async execute(
@@ -331,33 +414,53 @@ export class DocumentGenerationRunsService {
     });
     if (!claimed.count) return this.receipt(run);
     try {
-      const receipt = await this.queue.enqueue({
-        generationId: run.id,
-        attempt: run.attempt,
-        projectId: run.projectId,
-        operationId: run.operationId,
-        userId: run.userId,
-        companyId: run.companyId ?? undefined,
-        documentTypes: run.documentTypes,
-        regeneratedFromId: run.regeneratedFromId ?? undefined,
-        sectionId: run.sectionId ?? undefined,
-      });
-      await this.prisma.documentGenerationRun.updateMany({
-        where: { id: run.id, attempt: run.attempt },
-        data: { workerRunId: receipt.runId },
-      });
-      return receipt;
+      return await this.submit(run);
     } catch (error) {
+      if (
+        run.workflowVersion === '2.0.0' &&
+        !(error instanceof ReportQueueUnavailable && error.rejected)
+      ) {
+        // The worker may have accepted the request before the connection failed.
+        // The generation ID is a provisional receipt until the same reference is reconciled.
+        return this.receipt(run);
+      }
       const failed = await this.prisma.documentGenerationRun.updateMany({
-        where: {
-          ...dispatching,
-          workerRunId: run.id,
-        },
+        where: { ...dispatching, workerRunId: run.id },
         data: { state: 'FAILED', failureCode: 'QUEUE_UNAVAILABLE' },
       });
       if (failed.count) throw error;
       return this.receipt(run);
     }
+  }
+
+  private async submit(run: DocumentGenerationRun) {
+    const receipt = await this.queue.enqueue({
+      ...generationReference(run),
+      userId: run.userId,
+      companyId: run.companyId ?? undefined,
+      documentTypes: run.documentTypes,
+      regeneratedFromId: run.regeneratedFromId ?? undefined,
+      sectionId: run.sectionId ?? undefined,
+      ...(run.workflowVersion === '2.0.0'
+        ? { workflowVersion: '2.0.0' as const }
+        : {}),
+    });
+    await this.attachReceipt(run, receipt);
+    return receipt;
+  }
+
+  private attachReceipt(
+    run: DocumentGenerationRun,
+    receipt: ReportGenerationReceipt,
+  ) {
+    return this.prisma.documentGenerationRun.updateMany({
+      where: {
+        id: run.id,
+        attempt: run.attempt,
+        OR: [{ workerRunId: null }, { workerRunId: { not: receipt.runId } }],
+      },
+      data: { workerRunId: receipt.runId },
+    });
   }
 
   private receipt(run: DocumentGenerationRun) {
@@ -378,24 +481,92 @@ export class DocumentGenerationRunsService {
     return run;
   }
 
-  private async expireStalled(projectId: string) {
-    const stale = {
-      projectId,
-      state: { in: [...activeStates] },
-      updatedAt: { lt: new Date(Date.now() - RUN_LEASE_MS) },
+  private async reconcileStalled(scope: RunScope) {
+    const active = { ...scope, state: { in: [...activeStates] } };
+    const now = new Date();
+    const cutoff = new Date(now.getTime() - WORKER_CHECK_INTERVAL_MS);
+    const legacy = {
+      ...active,
+      workflowVersion: '1.0.0',
+      updatedAt: { lt: new Date(now.getTime() - RUN_LEASE_MS) },
     };
     await this.prisma.$transaction(async (tx) => {
       const runs = await tx.documentGenerationRun.findMany({
-        where: stale,
+        where: legacy,
         orderBy: { id: 'asc' },
       });
       for (const run of runs) {
         const expired = await tx.documentGenerationRun.updateMany({
-          where: { ...stale, id: run.id, attempt: run.attempt },
+          where: { ...legacy, id: run.id, attempt: run.attempt },
           data: { state: 'FAILED', failureCode: 'WORKER_INTERRUPTED' },
         });
         if (expired.count) await releaseDocumentReservations(tx, run);
       }
+    });
+    const stale = {
+      ...active,
+      workflowVersion: '2.0.0',
+      updatedAt: { lt: cutoff },
+      OR: [{ workerCheckedAt: null }, { workerCheckedAt: { lt: cutoff } }],
+    };
+    const runs = await this.prisma.documentGenerationRun.findMany({
+      where: stale,
+      orderBy: { updatedAt: 'asc' },
+      take: 4,
+    });
+    await Promise.all(
+      runs.map(async (run) => {
+        const claimed = await this.prisma.documentGenerationRun.updateMany({
+          where: {
+            ...stale,
+            id: run.id,
+            attempt: run.attempt,
+            updatedAt: run.updatedAt,
+          },
+          data: { workerCheckedAt: now, updatedAt: run.updatedAt },
+        });
+        if (claimed.count) await this.reconcileWorker(run);
+      }),
+    );
+  }
+
+  private async reconcileWorker(run: DocumentGenerationRun) {
+    let remote: Awaited<ReturnType<ReportGenerationQueueService['status']>>;
+    try {
+      remote = await this.queue.status(generationReference(run));
+      if (remote?.state === 'active') {
+        await this.attachReceipt(run, remote);
+        return;
+      }
+      if (!remote && run.state === 'QUEUED') {
+        await this.submit(run);
+        return;
+      }
+    } catch {
+      // A network or worker outage does not prove that a durable run was lost.
+      return;
+    }
+    await this.prisma.$transaction(async (tx) => {
+      const stopped = await tx.documentGenerationRun.updateMany({
+        where: {
+          id: run.id,
+          attempt: run.attempt,
+          state: run.state,
+          updatedAt: run.updatedAt,
+        },
+        data: {
+          workerRunId: remote?.runId,
+          state: remote?.state === 'cancelled' ? 'CANCELLED' : 'FAILED',
+          failureCode:
+            remote?.state === 'cancelled' ? null : 'WORKER_INTERRUPTED',
+        },
+      });
+      if (!stopped.count) return;
+      await tx.documentGenerationSection.updateMany({
+        where: { generationId: run.id, state: 'RUNNING' },
+        data: { state: 'PENDING' },
+      });
+      await releaseDocumentReservations(tx, run);
     });
   }
 

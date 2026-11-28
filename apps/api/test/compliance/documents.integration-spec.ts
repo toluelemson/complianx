@@ -22,7 +22,11 @@ import type {
 import { DocumentsService } from '../../src/domains/evidence/application/documents/documents.service';
 import { StagedReportGenerationService } from '../../src/domains/reporting/application/report-generation/staged-report-generation.service';
 import { DocumentGenerationRunsService } from '../../src/domains/reporting/application/report-generation/document-generation-runs.service';
-import type { ReportGenerationJob } from '../../src/domains/reporting/application/report-generation/report-generation-queue.service';
+import {
+  ReportQueueUnavailable,
+  type ReportGenerationQueueService,
+  type ReportGenerationJob,
+} from '../../src/domains/reporting/application/report-generation/report-generation-queue.service';
 import { DocumentFormatsService } from '../../src/domains/reporting/application/report-generation/document-formats.service';
 import { GeneratorService } from '../../src/domains/reporting/application/report-generation/generator.service';
 import { ReportCompositionService } from '../../src/domains/reporting/application/report-generation/report-composition.service';
@@ -611,13 +615,21 @@ it('reuses a persisted canonical draft when rendering fails and inputs change', 
   }
 });
 
-function runFixture() {
+function runFixture(
+  overrides: Partial<
+    Pick<
+      ReportGenerationQueueService,
+      'workflowVersion' | 'enqueue' | 'status' | 'cancel'
+    >
+  > = {},
+) {
   const jobs: ReportGenerationJob[] = [];
   const runs = new DocumentGenerationRunsService(prisma as never, projects, {
     async enqueue(job: ReportGenerationJob) {
       jobs.push(job);
       return { runId: `fixture-${job.attempt}`, operationId: job.operationId };
     },
+    ...overrides,
   } as never);
   const execute = (job: ReportGenerationJob) =>
     runs.execute(job, (run, control) =>
@@ -1319,4 +1331,204 @@ it('records a V2 terminal failure once and retains checkpoints while releasing q
       where: { generationId: run.id, sectionId: section.sectionId },
     }),
   ).toMatchObject({ state: 'COMPLETED' });
+});
+
+it('pins rollout to new runs and reconciles ambiguous dispatch, scoped progress and worker failures', async () => {
+  const { project, owner, company, reviewer } = await fixture();
+  const receipt = {
+    runId: 'real-worker-id',
+    operationId: 'v2-dispatch',
+    workflowVersion: '2.0.0' as const,
+  };
+  const status = jest.fn().mockResolvedValue({ ...receipt, state: 'active' });
+  const start = jest
+    .fn()
+    .mockRejectedValueOnce(new ReportQueueUnavailable(false))
+    .mockResolvedValue(receipt);
+  const cancel = jest.fn().mockResolvedValue(undefined);
+  const { runs } = runFixture({
+    workflowVersion: '2.0.0',
+    enqueue: start,
+    status,
+    cancel,
+  });
+  const request = {
+    projectId: project.id,
+    companyId: company.id,
+    userId: owner.id,
+    operationId: receipt.operationId,
+    documentTypes: ['model_card'],
+  };
+  const list = () => runs.list(project.id, owner.id, company.id);
+  const { runId: id } = await runs.enqueue(request);
+  await expect(runs.enqueue(request)).resolves.toMatchObject({ runId: id });
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(start).toHaveBeenCalledWith(
+    expect.objectContaining({
+      generationId: id,
+      attempt: 1,
+      workflowVersion: '2.0.0',
+    }),
+  );
+  await expect(list()).resolves.toMatchObject([
+    {
+      id,
+      runId: null,
+      state: 'QUEUED',
+      workflowVersion: '2.0.0',
+      progress: 0,
+      pendingSections: 5,
+    },
+  ]);
+  await expect(
+    runs.list(project.id, reviewer.id, company.id),
+  ).rejects.toMatchObject({ status: 403 });
+
+  const makeStale = () =>
+    prisma.documentGenerationRun.update({
+      where: { id },
+      data: { updatedAt: new Date(0), workerCheckedAt: null },
+    });
+  await prisma.documentGenerationRun.update({
+    where: { id },
+    data: { state: 'RUNNING', phase: 'GENERATING' },
+  });
+  await prisma.documentGenerationSection.createMany({
+    data: [
+      {
+        generationId: id,
+        type: 'model_card',
+        sectionId: 'done',
+        state: 'COMPLETED',
+        section: { id: 'done' },
+      },
+      {
+        generationId: id,
+        type: 'model_card',
+        sectionId: 'busy',
+        state: 'RUNNING',
+        leaseUntil: new Date(Date.now() + 60_000),
+      },
+      {
+        generationId: id,
+        type: 'model_card',
+        sectionId: 'failed',
+        state: 'FAILED',
+      },
+    ],
+  });
+  await new MonetizationService(prisma as never).reserveDocumentsForProject(
+    project.id,
+    1,
+    `${project.id}:${request.operationId}:model_card:${id}:1`,
+  );
+  await makeStale();
+  await expect(list()).resolves.toMatchObject([
+    {
+      id,
+      runId: receipt.runId,
+      state: 'RUNNING',
+      phase: 'GENERATING',
+      completedSections: 1,
+      failedSections: 1,
+      runningSections: 1,
+      pendingSections: 2,
+      progress: 20,
+      sections: [
+        { sectionId: 'busy', state: 'RUNNING' },
+        { sectionId: 'done', state: 'COMPLETED' },
+        { sectionId: 'failed', state: 'FAILED' },
+      ],
+    },
+  ]);
+  await list();
+  expect(status).toHaveBeenCalledTimes(1);
+  expect(status).toHaveBeenCalledWith({
+    generationId: id,
+    projectId: project.id,
+    operationId: request.operationId,
+    attempt: 1,
+  });
+
+  status.mockRejectedValueOnce(new ReportQueueUnavailable(false));
+  await makeStale();
+  await expect(list()).resolves.toMatchObject([{ state: 'RUNNING' }]);
+  status.mockResolvedValueOnce({ ...receipt, state: 'failed' });
+  await makeStale();
+  await expect(list()).resolves.toMatchObject([
+    {
+      state: 'FAILED',
+      failureCode: 'WORKER_INTERRUPTED',
+      completedSections: 1,
+    },
+  ]);
+  expect(
+    await prisma.documentQuotaReservation.findFirst({
+      where: { companyId: company.id },
+    }),
+  ).toMatchObject({ status: 'RELEASED' });
+
+  const rollback = runFixture({
+    workflowVersion: '1.0.0',
+    enqueue: start,
+    status,
+    cancel,
+  }).runs;
+  await rollback.retry(project.id, id, owner.id, company.id);
+  expect(start).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      generationId: id,
+      attempt: 2,
+      workflowVersion: '2.0.0',
+    }),
+  );
+  await expect(list()).resolves.toMatchObject([
+    { state: 'QUEUED', completedSections: 1, failedSections: 0 },
+  ]);
+  await rollback.cancel(project.id, id, owner.id, company.id);
+  expect(cancel).toHaveBeenCalledWith({
+    generationId: id,
+    projectId: project.id,
+    operationId: request.operationId,
+    attempt: 2,
+  });
+  await expect(list()).resolves.toMatchObject([
+    { state: 'CANCELLED', runningSections: 0, completedSections: 1 },
+  ]);
+});
+
+it('resubmits the same V2 reference if a dispatch failed before the worker saved it', async () => {
+  const { project, owner, company } = await fixture();
+  const operationId = 'v2-missed-dispatch';
+  const start = jest
+    .fn()
+    .mockRejectedValueOnce(new ReportQueueUnavailable(false))
+    .mockResolvedValue({
+      runId: 'retried-worker',
+      operationId,
+      workflowVersion: '2.0.0',
+    });
+  const status = jest.fn().mockResolvedValue(null);
+  const { runs } = runFixture({
+    workflowVersion: '2.0.0',
+    enqueue: start,
+    status,
+  });
+  const { runId: id } = await runs.enqueue({
+    projectId: project.id,
+    companyId: company.id,
+    userId: owner.id,
+    operationId,
+    documentTypes: ['model_card'],
+  });
+  await prisma.documentGenerationRun.update({
+    where: { id },
+    data: { updatedAt: new Date(0) },
+  });
+  const list = () => runs.list(project.id, owner.id, company.id);
+  const [first, next] = await Promise.all([list(), list()]);
+  expect([first[0].runId, next[0].runId]).toContain('retried-worker');
+  expect(status).toHaveBeenCalledTimes(1);
+  expect(start).toHaveBeenCalledTimes(2);
+  expect(start.mock.calls[1]).toEqual(start.mock.calls[0]);
 });

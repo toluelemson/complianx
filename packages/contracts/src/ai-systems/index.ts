@@ -227,6 +227,8 @@ export type DocumentItem = {
 
 export type DocumentGenerationRun = {
   id: string;
+  runId: string | null;
+  workflowVersion: '1.0.0' | '2.0.0';
   operationId: string;
   documentTypes: string[];
   sectionId: string | null;
@@ -243,7 +245,16 @@ export type DocumentGenerationRun = {
     | 'RENDERING'
     | 'FINALIZING'
     | 'PUBLISHING';
+  sections: Array<{
+    documentType: string;
+    sectionId: string;
+    state: 'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED';
+  }>;
   completedSections: number;
+  failedSections: number;
+  runningSections: number;
+  pendingSections: number;
+  progress: number;
   totalSections: number;
   completedDocuments: number;
   failureCode: string | null;

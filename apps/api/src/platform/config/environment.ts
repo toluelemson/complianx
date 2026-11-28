@@ -16,6 +16,12 @@ export function validateEnvironment(input: Environment): Environment {
   integer(environment, 'RATE_LIMIT_REQUESTS', 300, 1, 100_000);
   integer(environment, 'TRUST_PROXY_HOPS', production ? 1 : 0, 0, 10);
   boolean(environment, 'SWAGGER_ENABLED', !production);
+  const reportVersion =
+    stringValue(environment, 'AIKI_REPORT_GENERATION_VERSION') || '1.0.0';
+  if (reportVersion !== '1.0.0' && reportVersion !== '2.0.0') {
+    throw new Error('AIKI_REPORT_GENERATION_VERSION must be 1.0.0 or 2.0.0');
+  }
+  environment.AIKI_REPORT_GENERATION_VERSION = reportVersion;
 
   if (!production) {
     environment.FRONTEND_URL =

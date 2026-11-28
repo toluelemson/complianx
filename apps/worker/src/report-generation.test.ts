@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import {
   isReportGenerationJob,
   isReportGenerationReceipt,
+  isSectionPlan,
+  isSnapshotResult,
 } from '@complianx/contracts/report-generation';
 import {
   InternalReportClient,
@@ -38,6 +40,46 @@ test('recognizes both legacy and application-tracked V1 work', () => {
     { ...job, projectId: '\nproject' },
   ])
     assert.equal(isReportGenerationJob(invalid), false);
+});
+
+test('requires a generation ID and attempt for V2 submissions', () => {
+  const v2 = { ...job, workflowVersion: '2.0.0' };
+  assert(!isReportGenerationJob(v2));
+  assert(
+    isReportGenerationJob({ ...v2, generationId: 'generation-1', attempt: 1 }),
+  );
+  assert(
+    !isReportGenerationJob({ ...v2, generationId: 'generation-1', attempt: 0 }),
+  );
+  assert(!isReportGenerationJob({ ...v2, workflowVersion: 'latest' }));
+});
+
+test('rejects application data that is not part of a V2 checkpoint receipt', () => {
+  assert(isSnapshotResult({ snapshotId: 'snapshot-1' }));
+  assert(
+    !isSnapshotResult({
+      snapshotId: 'snapshot-1',
+      content: 'fixture private text',
+    }),
+  );
+  assert(
+    isSectionPlan({
+      documents: [
+        { documentType: 'model_card', sections: ['system_overview'] },
+      ],
+    }),
+  );
+  assert(
+    !isSectionPlan({
+      documents: [
+        {
+          documentType: 'model_card',
+          sections: ['system_overview'],
+          content: 'fixture private text',
+        },
+      ],
+    }),
+  );
 });
 
 test('V1 still sends the original body to the original endpoint and returns no output', async () => {

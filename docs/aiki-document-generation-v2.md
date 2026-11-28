@@ -53,3 +53,98 @@ Assembly stores canonical content once. Rendering produces staged PDF and DOCX f
 - The two [Aiki PostgreSQL tests](../apps/worker/test/aiki.postgres.ts) passed. A worker subprocess was killed after a fixture section was saved and before its response arrived. The replacement worker continued the same Aiki run. Completed siblings were replayed, peak section concurrency was two, one section was retried after a transient error, and rendering and finalization retried independently. A separate attempt recorded a permanent failure once.
 - The [application integration tests](../apps/api/test/compliance/documents.integration-spec.ts) cover concurrent duplicate requests, a PDF failure, a missing staged file, manual resume, reservation expiry, duplicate finalization, and quota release on terminal failure. All 25 PostgreSQL tests and 13 HTTP tests passed. The migration applied to the populated fixture database and Prisma validation passed. Repository build, lint, and unit tests passed.
 - A provider may bill for a model request whose response was lost before the API saved it. Aiki and the application deduplicate their durable results. They cannot deduplicate an unacknowledged operation at the model provider.
+
+## V2 execution
+
+```mermaid
+sequenceDiagram
+    participant Browser
+    participant API as NestJS
+    participant Aiki as Aiki worker
+    participant State as Application PostgreSQL
+    participant Model as Model provider
+    participant Files as Persistent storage
+    Browser->>API: Request generation with an operation ID
+    API->>State: Create scoped operation and pin V1 or V2
+    API->>Aiki: Start run using generation ID and attempt
+    Aiki-->>API: Return run ID
+    API-->>Browser: Return accepted receipt
+    Aiki->>API: Prepare, snapshot, resolve obligations, and plan
+    API->>State: Reserve quota and pin sources
+    loop Bounded batches of independent sections
+        Aiki->>API: Retrieve context and generate each section
+        API->>Model: Request a section when needed
+        API->>State: Save the section before replying
+        API-->>Aiki: Return a section result ID
+    end
+    Aiki->>API: Validate, assemble, and render
+    API->>State: Store findings, canonical draft, and render receipt
+    API->>Files: Write staged PDF and DOCX
+    Aiki->>API: Finalize each document
+    API->>State: Publish immutable version and commit quota
+    Browser->>API: Poll generation status
+    API-->>Browser: Return phase, counts, and completion
+```
+
+All V2 callback paths start with `POST /api/internal/aiki/report-generation/v2/`. Each body contains `generationId`, `projectId`, `operationId`, and `attempt`. NestJS resolves the stored actor and company, checks scope, and validates dependencies. The worker sends `Authorization: Bearer <AIKI_SERVICE_TOKEN>` and `X-Generation-Id`. Aiki records references and status. Inputs, evidence passages, prompts, claim text, and file paths remain in the application.
+
+| Callback | Additional input | Output |
+|---|---|---|
+| `prepare` | Stored request supplies selected documents and actor | `generationId` |
+| `snapshot` | Prepared operation | `snapshotId` |
+| `obligations` | `snapshotId` | `obligationSetId` |
+| `plan` | `snapshotId`, `obligationSetId` | Document types and ordered section IDs |
+| `section-context` | `snapshotId`, `documentType`, `sectionId` | `contextId` |
+| `generate-section` | Same scope as context, plus `contextId` | `sectionResultId` |
+| `validate` | `snapshotId` | `validationId` |
+| `assemble` | `snapshotId`, `validationId`, `documentType` | `contentId` |
+| `render` | `contentId`, `documentType`, `revision` | `renderId` |
+| `finalize` | Render input plus `renderId` | Completed document ID and version, or a stale render status |
+| `fail` | A safe failure code | `recorded` acknowledgment |
+
+### Retries, cancellation, and recovery
+
+| Operation | Retry behavior |
+|---|---|
+| Prepare, snapshot, obligations, plan, context, and validation | Up to three attempts on transient failures. Invalid scope, readiness, quota, and invalid checkpoints stop the run. |
+| Generate section | Exponential retries, three attempts by default and at most three. Each attempt can make one provider request. Invalid model output can retry within this budget. Saved sections satisfy duplicate requests immediately. |
+| Assemble | Up to two attempts using the saved sections. |
+| Render and finalize | Up to three attempts per task. A stale file set or version allocation can trigger a new render revision up to four revisions. The same canonical draft supplies every revision. |
+| Record failure | Up to five attempts. The application also reconciles terminal worker state on later progress reads and releases outstanding quota. |
+
+Native retry delays start at one second and cap at eight seconds. Internal HTTP requests have a deadline. Provider rate limits can add a wait of up to 30 seconds. A longer provider delay surfaces an actionable failure. Section and render leases are 75 and 120 seconds respectively. When an old attempt still holds a lease, the worker honors its retry delay up to the configured HTTP timeout. A lease token and application attempt fence late results. An interrupted worker can reuse the persisted artifact even when it never received the response.
+
+The private worker routes `/jobs/report-generation`, `/jobs/report-generation/status`, and `/jobs/report-generation/cancel` require the service token. The V2 start, status, and cancellation use the same scoped generation reference. Duplicate starts keep their original policy even if the environment changes. Cancelling locally fences writes and releases quota before requesting worker cancellation. A failed dispatch acknowledgement leaves a provisional operation receipt. After 30 seconds, an authorized progress read can recover the accepted run ID or resubmit the same reference if the worker confirms it never saved it. Accepted workflows run independently of the browser.
+
+### Progress and configuration
+
+The owner can read `GET /api/projects/:projectId/generate/runs` with the active company context. It returns the operation ID, Aiki run ID when acknowledged, version, stage, per-section states, completed documents, and progress. The frontend polls while a run is active and uses the same server record after a refresh. Progress remains below 100 until the final document version is committed.
+
+| Setting | Service | Default or requirement |
+|---|---|---|
+| `AIKI_REPORT_GENERATION_VERSION` | API | `1.0.0`. Set `2.0.0` to opt in for new operations. |
+| `AIKI_WORKER_URL` | API | Private worker URL when generation is enabled. |
+| `API_INTERNAL_URL` | Worker | Private NestJS HTTP or HTTPS origin. |
+| `AIKI_DATABASE_URL` | Worker | Dedicated PostgreSQL database for Aiki workflow and task state. |
+| `AIKI_SERVICE_TOKEN` | Both | Matching runtime secret. Generate 32 random bytes and keep the resulting value in secret settings. |
+| `AIKI_HOST`, `AIKI_PORT` | Worker | `0.0.0.0` and `9850`. Bind loopback in local development and use a private container network in deployment. |
+| `AIKI_SECTION_CONCURRENCY` | Worker | 3 per workflow, configurable from 1 to 8. |
+| `AIKI_SECTION_TASK_ATTEMPTS` | Worker | 3, configurable from 1 to 3. |
+| `AIKI_INTERNAL_HTTP_TIMEOUT_MS` | Worker | 120000, configurable from 65000 to 180000. |
+
+### Migrate and roll back
+
+1. Back up application PostgreSQL, the Aiki database, and the application's file volume. Apply application migrations with `pnpm --filter api exec prisma migrate deploy`. Run `DATABASE_PROVIDER=pg DATABASE_URL="$AIKI_DATABASE_URL" pnpm --filter worker aiki:migrate` for Aiki's own schema.
+2. Deploy the worker with both versions registered and keep its HTTP port private. Deploy the API and frontend with the default V1 routing. Check private worker liveness at `/health` and complete a V1 generation against the deployed API and storage.
+3. Opt in by setting `AIKI_REPORT_GENERATION_VERSION=2.0.0` on the API. Verify generation progress, downloads, and quota on a test system before using V2 for normal work.
+4. To stop routing new runs to V2, set `AIKI_REPORT_GENERATION_VERSION=1.0.0`. Keep both versions and the new schema in place while existing V2 operations finish or remain eligible for manual resume. Leave the original migrations applied.
+
+See [the deployment guide](operations/deployment.md) for the current service topology.
+
+## Milestone 4 rollout verification
+
+- The [worker entry point](../apps/worker/src/index.ts), [private job routes](../apps/worker/src/report-generation-jobs.ts), [API run service](../apps/api/src/domains/reporting/application/report-generation/document-generation-runs.service.ts), and [progress UI](../apps/web/src/domains/ai-systems/components/DocumentGenerationProgress.tsx) connect versioned job dispatch, cancellation, reconciliation, and server-backed progress. The [additive migration](../apps/api/prisma/migrations/20261128210000_aiki_generation_rollout/migration.sql) records worker reconciliation timestamps.
+- `pnpm verify` passed build, lint, 215 API tests, 81 web tests, and six worker unit tests. Prisma migration status and validation passed on a populated fixture database. All 27 application PostgreSQL tests, 13 NestJS HTTP tests, three Aiki PostgreSQL tests, and 12 Chromium tests passed.
+- Local V1 and V2 runs both completed five Model Card sections and produced downloadable PDF and DOCX files. The worker Docker image built and ran V2 against the local NestJS API and PostgreSQL. A one-section edit published a new version with zero provider calls and preserved the prior version. Chrome submitted a new V2 run, showed progress after reload, and downloaded the finished PDF.
+- The model responses and evidence for these checks were synthetic. Production deployment and live-provider behavior remain unverified. New operations still default to V1.
+- The Prisma drift comparison reported existing index and foreign-key differences in `AiSystemObligation`, `AuditEvent`, `ComplianceAction`, and `Finding`. A fresh database migrated from the pre-V2 commit produced the same differences. The comparison reported no drift in the V2 tables.

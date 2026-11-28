@@ -1,3 +1,5 @@
+export type ReportGenerationWorkflowVersion = '1.0.0' | '2.0.0';
+
 export type ReportGenerationJob = {
   projectId: string;
   userId: string;
@@ -8,11 +10,17 @@ export type ReportGenerationJob = {
   sectionId?: string;
   generationId?: string;
   attempt?: number;
+  workflowVersion?: ReportGenerationWorkflowVersion;
 };
 
 export type ReportGenerationReceipt = {
   runId: string;
   operationId: string;
+  workflowVersion?: ReportGenerationWorkflowVersion;
+};
+
+export type ReportGenerationWorkerStatus = ReportGenerationReceipt & {
+  state: 'active' | 'cancelled' | 'completed' | 'failed';
 };
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -43,8 +51,11 @@ export function isReportGenerationJob(
     [value.companyId, value.regeneratedFromId, value.sectionId].every(
       (id) => id === undefined || isJobIdentifier(id),
     ) &&
+    (value.workflowVersion === undefined ||
+      value.workflowVersion === '1.0.0' ||
+      value.workflowVersion === '2.0.0') &&
     (value.generationId === undefined
-      ? value.attempt === undefined
+      ? value.attempt === undefined && value.workflowVersion !== '2.0.0'
       : isJobIdentifier(value.generationId) && isAttempt(value.attempt))
   );
 }
@@ -55,7 +66,10 @@ export function isReportGenerationReceipt(
   return (
     isRecord(value) &&
     isJobIdentifier(value.runId) &&
-    isJobIdentifier(value.operationId)
+    isJobIdentifier(value.operationId) &&
+    (value.workflowVersion === undefined ||
+      value.workflowVersion === '1.0.0' ||
+      value.workflowVersion === '2.0.0')
   );
 }
 
@@ -66,6 +80,18 @@ export type GenerationReference = {
   operationId: string;
   attempt: number;
 };
+
+export function isGenerationReference(
+  value: unknown,
+): value is GenerationReference {
+  return (
+    isRecord(value) &&
+    isJobIdentifier(value.generationId) &&
+    isJobIdentifier(value.projectId) &&
+    isJobIdentifier(value.operationId) &&
+    isAttempt(value.attempt)
+  );
+}
 
 export type SnapshotReference = GenerationReference & SnapshotResult;
 export type SectionReference = SnapshotReference & {
@@ -82,28 +108,39 @@ export type SectionPlan = {
 export type ContextResult = { contextId: string };
 export type SectionResult = { sectionResultId: string };
 
+function isIdentifierReceipt(value: unknown, key: string) {
+  return (
+    isRecord(value) &&
+    Object.keys(value).length === 1 &&
+    isJobIdentifier(value[key])
+  );
+}
+
 export function isGenerationPreparation(
   value: unknown,
 ): value is GenerationPreparation {
-  return isRecord(value) && isJobIdentifier(value.generationId);
+  return isIdentifierReceipt(value, 'generationId');
 }
 
 export function isSnapshotResult(value: unknown): value is SnapshotResult {
-  return isRecord(value) && isJobIdentifier(value.snapshotId);
+  return isIdentifierReceipt(value, 'snapshotId');
 }
 
 export function isObligationResult(value: unknown): value is ObligationResult {
-  return isRecord(value) && isJobIdentifier(value.obligationSetId);
+  return isIdentifierReceipt(value, 'obligationSetId');
 }
 
 export function isSectionPlan(value: unknown): value is SectionPlan {
   return (
     isRecord(value) &&
+    Object.keys(value).length === 1 &&
     Array.isArray(value.documents) &&
+    value.documents.length > 0 &&
     value.documents.length <= 4 &&
     value.documents.every(
       (document: unknown) =>
         isRecord(document) &&
+        Object.keys(document).length === 2 &&
         isJobIdentifier(document.documentType) &&
         Array.isArray(document.sections) &&
         document.sections.length > 0 &&
@@ -120,11 +157,11 @@ export function isSectionPlan(value: unknown): value is SectionPlan {
 }
 
 export function isContextResult(value: unknown): value is ContextResult {
-  return isRecord(value) && isJobIdentifier(value.contextId);
+  return isIdentifierReceipt(value, 'contextId');
 }
 
 export function isSectionResult(value: unknown): value is SectionResult {
-  return isRecord(value) && isJobIdentifier(value.sectionResultId);
+  return isIdentifierReceipt(value, 'sectionResultId');
 }
 
 export type ValidationResult = { validationId: string };
@@ -144,15 +181,15 @@ export type FinalizeRequest = RenderRequest & RenderingResult;
 export type FailureRequest = GenerationReference & { failureCode: string };
 
 export function isValidationResult(value: unknown): value is ValidationResult {
-  return isRecord(value) && isJobIdentifier(value.validationId);
+  return isIdentifierReceipt(value, 'validationId');
 }
 
 export function isContentResult(value: unknown): value is ContentResult {
-  return isRecord(value) && isJobIdentifier(value.contentId);
+  return isIdentifierReceipt(value, 'contentId');
 }
 
 export function isRenderingResult(value: unknown): value is RenderingResult {
-  return isRecord(value) && isJobIdentifier(value.renderId);
+  return isIdentifierReceipt(value, 'renderId');
 }
 
 export function isFinalizationResult(
@@ -160,13 +197,18 @@ export function isFinalizationResult(
 ): value is FinalizationResult {
   return (
     isRecord(value) &&
-    (value.status === 'RENDER_STALE' ||
+    ((value.status === 'RENDER_STALE' && Object.keys(value).length === 1) ||
       (value.status === 'COMPLETED' &&
+        Object.keys(value).length === 3 &&
         isJobIdentifier(value.documentId) &&
         isAttempt(value.version)))
   );
 }
 
 export function isFailureResult(value: unknown): value is FailureResult {
-  return isRecord(value) && value.recorded === true;
+  return (
+    isRecord(value) &&
+    Object.keys(value).length === 1 &&
+    value.recorded === true
+  );
 }
