@@ -18,7 +18,11 @@ import {
   StagedReportGenerationService,
 } from '../../application/report-generation/staged-report-generation.service';
 import {
+  AikiAssembleDto,
+  AikiFailureDto,
+  AikiFinalizeDto,
   AikiGenerateSectionDto,
+  AikiRenderDto,
   AikiGenerationDto,
   AikiPlanDto,
   AikiSectionDto,
@@ -77,22 +81,53 @@ export class AikiStagedReportGenerationController {
   }
 
   @Post('generate-section')
-  async generateSection(
+  generateSection(
     @Body() request: AikiGenerateSectionDto,
     @Res({ passthrough: true }) response: Response,
   ) {
+    return this.withRetryAfter(response, this.stages.generateSection(request));
+  }
+
+  @Post('validate')
+  validate(@Body() request: AikiSnapshotDto) {
+    return this.stages.validate(request);
+  }
+
+  @Post('assemble')
+  assemble(@Body() request: AikiAssembleDto) {
+    return this.stages.assemble(request);
+  }
+
+  @Post('render')
+  render(
+    @Body() request: AikiRenderDto,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    return this.withRetryAfter(response, this.stages.render(request));
+  }
+
+  @Post('finalize')
+  finalize(@Body() request: AikiFinalizeDto) {
+    return this.stages.finalize(request);
+  }
+
+  @Post('fail')
+  fail(@Body() request: AikiFailureDto) {
+    return this.stages.fail(request);
+  }
+
+  private async withRetryAfter<T>(response: Response, work: Promise<T>) {
     try {
-      return await this.stages.generateSection(request);
+      return await work;
     } catch (error) {
-      if (error instanceof ReportStageRetryError && error.retryAfter) {
-        // Forward only a numeric delay or a valid HTTP date.
-        if (
-          /^\d{1,9}$/.test(error.retryAfter) ||
+      if (
+        error instanceof ReportStageRetryError &&
+        error.retryAfter &&
+        (/^\d{1,9}$/.test(error.retryAfter) ||
           (/^[A-Za-z0-9 ,:+-]{1,64}$/.test(error.retryAfter) &&
-            Number.isFinite(Date.parse(error.retryAfter)))
-        ) {
-          response.header('Retry-After', error.retryAfter);
-        }
+            Number.isFinite(Date.parse(error.retryAfter))))
+      ) {
+        response.header('Retry-After', error.retryAfter);
       }
       throw error;
     }

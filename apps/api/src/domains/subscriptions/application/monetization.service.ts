@@ -255,7 +255,7 @@ export class MonetizationService {
       const active = reserved._sum.amount ?? 0;
       if (operationKey) {
         const existing = await tx.documentQuotaReservation.findFirst({
-          where: { operationKey, companyId, month },
+          where: { operationKey, companyId },
         });
         if (
           existing?.status === 'COMMITTED' ||
@@ -276,6 +276,7 @@ export class MonetizationService {
             where: { id: existing.id },
             data: {
               status: 'ACTIVE',
+              month,
               expiresAt: new Date(Date.now() + 15 * 60 * 1000),
               releasedAt: null,
               committedAt: null,

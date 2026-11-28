@@ -639,14 +639,14 @@ function runFixture() {
 }
 
 function fixtureSection(
-  { id, title }: DraftSectionDescriptor,
+  { id, title, skip }: DraftSectionDescriptor,
   gap = 'Synthetic signed test record',
 ): DocumentDraftSection {
   return {
     id,
     title,
     templateSectionId: id,
-    generationStatus: 'GENERATED',
+    generationStatus: skip ?? 'GENERATED',
     claims: [],
     regulatoryReferences: [],
     missingInformation: [{ description: gap }],
@@ -990,14 +990,22 @@ it('keeps contradictory passages visible when a reviewer requests corrections', 
   );
 });
 
-it('prepares V2 quota and freezes section context while deduplicating a model operation', async () => {
+it('uses frozen V2 inputs and resumes section, PDF, and publication operations independently', async () => {
   const { project, owner, company } = await fixture();
+  const formats = new DocumentFormatsService(
+    pdf as never,
+    new ReportCompositionService({
+      renderHtml: (_title, markdown) => markdown,
+    }),
+    storage,
+  );
   const stages = new StagedReportGenerationService(
     prisma as never,
     projects,
     generation,
     new MonetizationService(prisma as never),
     llm as never,
+    formats,
   );
   const run = await prisma.documentGenerationRun.create({
     data: {
@@ -1059,6 +1067,9 @@ it('prepares V2 quota and freezes section context while deduplicating a model op
     sectionId: document.sections[0],
   };
   const context = await stages.sectionContext(sectionInput);
+  await expect(stages.validate(snapshot)).rejects.toMatchObject({
+    status: 409,
+  });
   await expect(
     stages.generateSection({ ...sectionInput, contextId: 'wrong-context' }),
   ).rejects.toMatchObject({ status: 409 });
@@ -1116,4 +1127,196 @@ it('prepares V2 quota and freezes section context while deduplicating a model op
     leaseToken: null,
     section: { sourceSnapshotId: frozen.snapshotId },
   });
+
+  for (const sectionId of document.sections.slice(1)) {
+    const input = { ...sectionInput, sectionId };
+    const context = await stages.sectionContext(input);
+    llm.generateDraftSection.mockImplementationOnce(
+      async (
+        ...[, descriptor]: Parameters<LlmService['generateDraftSection']>
+      ) => fixtureSection(descriptor),
+    );
+    await stages.generateSection({ ...input, ...context });
+  }
+  const validation = await stages.validate(snapshot);
+  await expect(stages.validate(snapshot)).resolves.toEqual(validation);
+  const assembly = {
+    ...snapshot,
+    ...validation,
+    documentType: document.documentType,
+  };
+  const content = await stages.assemble(assembly);
+  await expect(stages.assemble(assembly)).resolves.toEqual(content);
+
+  const render = {
+    ...reference,
+    ...content,
+    documentType: document.documentType,
+    revision: 1,
+  };
+  const renderer = jest
+    .spyOn(pdf, 'htmlToPdf')
+    .mockRejectedValueOnce(new Error('Fixture PDF failure'));
+  try {
+    await expect(stages.render(render)).rejects.toThrow('Fixture PDF failure');
+    expect(
+      await prisma.document.count({ where: { projectId: project.id } }),
+    ).toBe(0);
+    const firstRendering = await stages.render(render);
+    await expect(stages.render(render)).resolves.toEqual(firstRendering);
+    expect(renderer).toHaveBeenCalledTimes(2);
+
+    const stagingRecord =
+      await prisma.documentGenerationRender.findUniqueOrThrow({
+        where: { id: firstRendering.renderId },
+      });
+    await storage.remove('documents', `${stagingRecord.documentId}.pdf`);
+    await expect(
+      stages.finalize({ ...render, ...firstRendering }),
+    ).resolves.toEqual({ status: 'RENDER_STALE' });
+
+    const secondRevision = { ...render, revision: 2 };
+    const secondRendering = await stages.render(secondRevision);
+    await stages.fail({ ...reference, failureCode: 'FINALIZATION_FAILED' });
+    await runFixture().runs.retry(project.id, run.id, owner.id, company.id);
+    const retry = { ...reference, attempt: 2 };
+    await stages.prepare(retry);
+    await expect(stages.snapshot(retry)).resolves.toEqual(frozen);
+    const resumedSnapshot = { ...retry, ...frozen };
+    const resumedObligations = await stages.obligations(resumedSnapshot);
+    await expect(
+      stages.plan({ ...resumedSnapshot, ...resumedObligations }),
+    ).resolves.toEqual(plan);
+    await expect(stages.validate(resumedSnapshot)).resolves.toEqual(validation);
+    const resumedAssembly = { ...assembly, ...retry };
+    await expect(stages.assemble(resumedAssembly)).resolves.toEqual(content);
+    const resumedRender = { ...secondRevision, ...retry };
+    await expect(stages.render(resumedRender)).resolves.toEqual(
+      secondRendering,
+    );
+    const publish = { ...resumedRender, ...secondRendering };
+    // Expiry between preparation and finalization must recover the reservation in the transaction.
+    await prisma.documentQuotaReservation.updateMany({
+      where: { companyId: company.id },
+      data: { expiresAt: new Date(0), month: '2000-01' },
+    });
+    const finalized = await stages.finalize(publish);
+    expect(finalized).toMatchObject({ status: 'COMPLETED', version: 1 });
+    await expect(stages.finalize(publish)).resolves.toEqual(finalized);
+    await expect(stages.assemble(assembly)).rejects.toMatchObject({
+      status: 409,
+    });
+    await expect(stages.assemble(resumedAssembly)).resolves.toEqual(content);
+    await expect(stages.render(resumedRender)).resolves.toEqual(
+      secondRendering,
+    );
+    expect(llm.generateDraftSection).toHaveBeenCalledTimes(
+      document.sections.length,
+    );
+    const [row] = await prisma.document.findMany({
+      where: { projectId: project.id },
+    });
+    expect(row).toMatchObject({
+      operationId: run.operationId,
+      sourceSnapshotId: frozen.snapshotId,
+    });
+    expect(
+      await prisma.document.count({ where: { projectId: project.id } }),
+    ).toBe(1);
+    expect(
+      await prisma.companyUsage.findFirst({ where: { companyId: company.id } }),
+    ).toMatchObject({ docsGenerated: 1 });
+    expect(
+      await prisma.documentGenerationRun.findUnique({ where: { id: run.id } }),
+    ).toMatchObject({
+      state: 'COMPLETED',
+      validationId: validation.validationId,
+      validation: {
+        valid: true,
+        findings: expect.arrayContaining([
+          {
+            documentType: document.documentType,
+            sectionId: document.sections[0],
+            status: 'VALIDATED',
+            missingInformation: 1,
+            claimsForHumanReview: 0,
+            empty: false,
+          },
+        ]),
+      },
+    });
+  } finally {
+    renderer.mockRestore();
+  }
+});
+
+it('records a V2 terminal failure once and retains checkpoints while releasing quota', async () => {
+  const { project, owner, company } = await fixture();
+  const formats = new DocumentFormatsService(
+    pdf as never,
+    new ReportCompositionService({
+      renderHtml: (_title, markdown) => markdown,
+    }),
+    storage,
+  );
+  const stages = new StagedReportGenerationService(
+    prisma as never,
+    projects,
+    generation,
+    new MonetizationService(prisma as never),
+    llm as never,
+    formats,
+  );
+  const run = await prisma.documentGenerationRun.create({
+    data: {
+      projectId: project.id,
+      companyId: company.id,
+      userId: owner.id,
+      operationId: 'v2-terminal',
+      documentTypes: ['model_card'],
+      totalSections: 5,
+      workflowVersion: '2.0.0',
+    },
+  });
+  const reference = {
+    generationId: run.id,
+    projectId: project.id,
+    operationId: run.operationId,
+    attempt: 1,
+  };
+  await stages.prepare(reference);
+  const snapshot = { ...reference, ...(await stages.snapshot(reference)) };
+  const obligations = await stages.obligations(snapshot);
+  const [document] = (await stages.plan({ ...snapshot, ...obligations }))
+    .documents;
+  const section = {
+    ...snapshot,
+    documentType: document.documentType,
+    sectionId: document.sections[0],
+  };
+  const context = await stages.sectionContext(section);
+  llm.generateDraftSection.mockImplementationOnce(
+    async (...[, descriptor]: Parameters<LlmService['generateDraftSection']>) =>
+      fixtureSection(descriptor),
+  );
+  await stages.generateSection({ ...section, ...context });
+  const failure = { ...reference, failureCode: 'SECTION_GENERATION_FAILED' };
+  await expect(stages.fail(failure)).resolves.toEqual({ recorded: true });
+  await expect(stages.fail(failure)).resolves.toEqual({ recorded: true });
+  expect(
+    await prisma.documentGenerationRun.findUnique({ where: { id: run.id } }),
+  ).toMatchObject({
+    state: 'FAILED',
+    failureCode: failure.failureCode,
+  });
+  expect(
+    await prisma.documentQuotaReservation.findFirst({
+      where: { companyId: company.id },
+    }),
+  ).toMatchObject({ status: 'RELEASED' });
+  expect(
+    await prisma.documentGenerationSection.findFirst({
+      where: { generationId: run.id, sectionId: section.sectionId },
+    }),
+  ).toMatchObject({ state: 'COMPLETED' });
 });

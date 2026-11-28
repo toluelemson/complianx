@@ -38,6 +38,26 @@ export function documentReservationKey(
   return `${operationKey}:${run.id}:${run.attempt}`;
 }
 
+export function releaseDocumentReservations(
+  tx: Prisma.TransactionClient,
+  run: DocumentGenerationRun,
+) {
+  return tx.documentQuotaReservation.updateMany({
+    where: {
+      status: 'ACTIVE',
+      operationKey: {
+        in: run.documentTypes.map((type) =>
+          documentReservationKey(
+            `${run.projectId}:${run.operationId}:${type}`,
+            run,
+          ),
+        ),
+      },
+    },
+    data: { status: 'RELEASED', releasedAt: new Date() },
+  });
+}
+
 @Injectable()
 export class DocumentGenerationRunsService {
   constructor(
@@ -247,7 +267,7 @@ export class DocumentGenerationRunsService {
       });
       if (!cancelled.count)
         throw new ConflictException('This generation has already stopped.');
-      await this.releaseReservations(tx, run);
+      await releaseDocumentReservations(tx, run);
     });
   }
 
@@ -374,28 +394,8 @@ export class DocumentGenerationRunsService {
           where: { ...stale, id: run.id, attempt: run.attempt },
           data: { state: 'FAILED', failureCode: 'WORKER_INTERRUPTED' },
         });
-        if (expired.count) await this.releaseReservations(tx, run);
+        if (expired.count) await releaseDocumentReservations(tx, run);
       }
-    });
-  }
-
-  private releaseReservations(
-    tx: Prisma.TransactionClient,
-    run: DocumentGenerationRun,
-  ) {
-    return tx.documentQuotaReservation.updateMany({
-      where: {
-        status: 'ACTIVE',
-        operationKey: {
-          in: run.documentTypes.map((type) =>
-            documentReservationKey(
-              `${run.projectId}:${run.operationId}:${type}`,
-              run,
-            ),
-          ),
-        },
-      },
-      data: { status: 'RELEASED', releasedAt: new Date() },
     });
   }
 

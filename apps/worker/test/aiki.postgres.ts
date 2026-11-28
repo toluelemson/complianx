@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -7,6 +10,8 @@ import { inMemoryTimerPriorityQueue } from '@aikirun/memory';
 import { database, migrateApply, server } from '@aikirun/server';
 import { worker } from '@aikirun/worker';
 import { task, workflow } from '@aikirun/workflow';
+import { serve } from 'srvx';
+import { reportGenerationV2 } from '../src/report-generation-v2.workflow.js';
 
 const url = process.env.TEST_AIKI_DATABASE_URL;
 if (!url)
@@ -103,90 +108,205 @@ test(
 );
 
 test(
-  'V2 executes the preparation and section graph with bounded concurrency',
-  { timeout: 50_000 },
+  'V2 bounds parallel generation, resumes after worker death, and retries rendering and a lost publication response',
+  { timeout: 75_000 },
   async () => {
-    const { reportGenerationV2 } = await import(
-      '../src/report-generation-v2.workflow.js'
-    );
     const db = { provider: 'pg', url } as const;
     const instance = server({
       db: database(db),
       timerPriorityQueue: inMemoryTimerPriorityQueue(),
+      runtime: {
+        config: {
+          daemons: {
+            recoverOverdueOutboxEntries: {
+              intervalMs: 100,
+              claimIdleTimeoutMs: 2_000,
+            },
+          },
+        },
+      },
     });
+    const endpoint = await serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch: instance.handler,
+    }).ready();
+    assert(endpoint.url);
+    const endpointOrigin = new URL(endpoint.url).origin;
     const runtime = instance.runtime.start();
     const connection = client({ handler: instance.handler });
-    const fixtureUrl = 'http://private-api.example.invalid';
-    const originalFetch = globalThis.fetch;
-    process.env.API_INTERNAL_URL = fixtureUrl;
-    process.env.AIKI_SERVICE_TOKEN = 'stage-fixture-token';
+    const generationId = randomUUID();
+    let markHeld!: () => void;
+    let releaseHeld!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      markHeld = resolve;
+    });
+    const held = new Promise<void>((resolve) => {
+      releaseHeld = resolve;
+    });
     let active = 0;
     let peak = 0;
+    let published = false;
     const calls: string[] = [];
-    globalThis.fetch = async (target, init) => {
-      assert(String(target).startsWith(fixtureUrl));
-      assert.equal(
-        new Headers(init?.headers).get('x-generation-id'),
-        'generation-1',
-      );
-      const stage = new URL(String(target)).pathname.split('/').at(-1)!;
-      const body = JSON.parse(String(init?.body)) as {
-        sectionId?: string;
-        snapshotId?: string;
-        contextId?: string;
-      };
-      calls.push(stage);
-      switch (stage) {
-        case 'prepare':
-          return Response.json({ generationId: 'generation-1' });
-        case 'snapshot':
-          return Response.json({ snapshotId: 'snapshot-1' });
-        case 'obligations':
-          return Response.json({ obligationSetId: 'obligations-1' });
-        case 'plan':
-          return Response.json({
-            documents: [
-              {
-                documentType: 'model_card',
-                sections: ['a', 'b', 'c', 'd', 'e'],
-              },
-            ],
-          });
-        case 'section-context':
-          assert.equal(body.snapshotId, 'snapshot-1');
-          return Response.json({ contextId: `context-${body.sectionId}` });
-        case 'generate-section':
-          assert.equal(body.contextId, `context-${body.sectionId}`);
-          active++;
-          peak = Math.max(peak, active);
-          try {
-            await delay(45);
+    const sectionRequests = new Map<string, number>();
+    const savedSections = new Set<string>();
+    const modelCalls = new Map<string, number>();
+    const api = await serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(request) {
+        assert.equal(
+          request.headers.get('authorization'),
+          'Bearer stage-fixture-token',
+        );
+        assert.equal(request.headers.get('x-generation-id'), generationId);
+        const stage = new URL(request.url).pathname.split('/').at(-1)!;
+        const {
+          sectionId = '',
+          snapshotId,
+          contextId,
+          failureCode,
+          attempt,
+        } = (await request.json()) as {
+          sectionId?: string;
+          snapshotId?: string;
+          contextId?: string;
+          failureCode?: string;
+          attempt: number;
+        };
+        calls.push(stage);
+        switch (stage) {
+          case 'prepare':
+            return Response.json({ generationId });
+          case 'snapshot':
+            return Response.json({ snapshotId: 'snapshot-1' });
+          case 'obligations':
+            return Response.json({ obligationSetId: 'obligations-1' });
+          case 'plan':
             return Response.json({
-              sectionResultId: `section-${body.sectionId}`,
+              documents: [
+                {
+                  documentType: 'model_card',
+                  sections: ['a', 'b', 'c', 'd', 'e'],
+                },
+              ],
             });
-          } finally {
-            active--;
+          case 'section-context':
+            assert.equal(snapshotId, 'snapshot-1');
+            if (attempt === 2)
+              return Response.json(
+                { code: 'MODEL_CONFIGURATION' },
+                { status: 422 },
+              );
+            return Response.json({ contextId: `context-${sectionId}` });
+          case 'generate-section': {
+            assert.equal(contextId, `context-${sectionId}`);
+            const count = (sectionRequests.get(sectionId) ?? 0) + 1;
+            sectionRequests.set(sectionId, count);
+            if (!savedSections.has(sectionId)) {
+              active++;
+              peak = Math.max(peak, active);
+              modelCalls.set(sectionId, (modelCalls.get(sectionId) ?? 0) + 1);
+              try {
+                await delay(70);
+                if (sectionId === 'b' && count === 1)
+                  return new Response(null, { status: 503 });
+                savedSections.add(sectionId);
+              } finally {
+                active--;
+              }
+            }
+            if (sectionId === 'c' && count === 1) {
+              // Persist the section, then withhold its response until the worker is killed.
+              markHeld();
+              await held;
+            }
+            return Response.json({ sectionResultId: `section-${sectionId}` });
           }
-        default:
-          throw new Error('Unexpected fixture stage');
-      }
+          case 'validate':
+            assert.equal(savedSections.size, 5);
+            return Response.json({ validationId: 'validation-1' });
+          case 'assemble':
+            return Response.json({ contentId: 'draft-1' });
+          case 'render':
+            if (calls.filter((call) => call === 'render').length === 1)
+              return new Response(null, { status: 503 });
+            return Response.json({ renderId: 'render-1' });
+          case 'finalize':
+            if (!published) {
+              published = true;
+              return new Response(
+                new ReadableStream({
+                  start(controller) {
+                    controller.error(new Error('Fixture response lost'));
+                  },
+                }),
+              );
+            }
+            return Response.json({
+              status: 'COMPLETED',
+              documentId: 'document-1',
+              version: 1,
+            });
+          case 'fail':
+            assert.equal(failureCode, 'MODEL_CONFIGURATION');
+            return Response.json({ recorded: true });
+          default:
+            return new Response(null, { status: 404 });
+        }
+      },
+    }).ready();
+    const startWorker = () =>
+      spawn(
+        process.execPath,
+        [
+          '--import',
+          'tsx',
+          fileURLToPath(new URL('worker-process.ts', import.meta.url)),
+        ],
+        {
+          env: {
+            ...process.env,
+            TEST_AIKI_SERVER_URL: endpointOrigin,
+            API_INTERNAL_URL: api.url,
+            AIKI_SERVICE_TOKEN: 'stage-fixture-token',
+          },
+          stdio: ['ignore', 'ignore', 'inherit'],
+        },
+      );
+    let running = startWorker();
+    const input = {
+      generationId,
+      projectId: 'project-1',
+      operationId: 'operation-1',
+      attempt: 1,
+      sectionConcurrency: 2,
+      timeoutMs: 10_000,
+      sectionAttempts: 3,
     };
-    const subscriber = worker({ workflows: [reportGenerationV2] }).start(
-      connection,
-    );
     try {
-      const handle = await reportGenerationV2.start(connection, {
-        generationId: 'generation-1',
-        projectId: 'project-1',
-        operationId: 'operation-1',
-        attempt: 1,
-        sectionConcurrency: 2,
-        timeoutMs: 2_000,
-        sectionAttempts: 3,
+      const handle = await reportGenerationV2.start(connection, input);
+      await Promise.race([
+        entered,
+        delay(22_000, undefined, { ref: false }).then(() => {
+          throw new Error('Worker did not reach the recovery checkpoint');
+        }),
+      ]);
+      const exit = once(running, 'exit');
+      running.kill('SIGKILL');
+      assert.deepEqual(await exit, [null, 'SIGKILL']);
+      releaseHeld();
+      running = startWorker();
+
+      const result = await handle.wait({ timeout: { seconds: 35 } });
+      assert(
+        result.success && result.state.status === 'completed',
+        JSON.stringify(result),
+      );
+      assert.deepEqual(result.state.output, {
+        generationId,
+        documents: [{ documentId: 'document-1', version: 1 }],
       });
-      const result = await handle.wait({ timeout: { seconds: 25 } });
-      assert(result.success && result.state.status === 'completed');
-      assert.equal(result.state.output.sections.length, 5);
       assert.equal(peak, 2);
       assert.deepEqual(calls.slice(0, 4), [
         'prepare',
@@ -194,14 +314,42 @@ test(
         'obligations',
         'plan',
       ]);
-      assert.equal(
-        calls.filter((stage) => stage === 'generate-section').length,
-        5,
-      );
+      assert.equal(sectionRequests.get('a'), 1);
+      assert.equal(sectionRequests.get('b'), 2);
+      assert.equal(sectionRequests.get('c'), 2);
+      assert.deepEqual(Object.fromEntries([...modelCalls].sort()), {
+        a: 1,
+        b: 2,
+        c: 1,
+        d: 1,
+        e: 1,
+      });
+      assert.equal(calls.filter((stage) => stage === 'render').length, 2);
+      assert.equal(calls.filter((stage) => stage === 'finalize').length, 2);
+
+      const terminal = await reportGenerationV2.start(connection, {
+        ...input,
+        attempt: 2,
+      });
+      const failure = await terminal.wait({ timeout: { seconds: 15 } });
+      assert(failure.success && failure.state.status === 'failed');
+      assert.equal(calls.filter((stage) => stage === 'fail').length, 1);
+      assert.deepEqual(Object.fromEntries([...modelCalls].sort()), {
+        a: 1,
+        b: 2,
+        c: 1,
+        d: 1,
+        e: 1,
+      });
     } finally {
-      await subscriber.stop();
+      releaseHeld();
+      if (running.exitCode === null && running.signalCode === null) {
+        const exit = once(running, 'exit');
+        running.kill('SIGKILL');
+        await exit;
+      }
       await runtime.stop();
-      globalThis.fetch = originalFetch;
+      await Promise.all([endpoint.close(true), api.close(true)]);
     }
   },
 );

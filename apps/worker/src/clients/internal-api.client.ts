@@ -6,6 +6,7 @@ const maxRetryAfterMs = 30_000;
 
 const permanentCodes = [
   'INVALID_DOCUMENT_OUTPUT',
+  'DOCUMENT_VALIDATION_FAILED',
   'READINESS_BLOCKED',
   'PAYWALL',
   'GENERATION_STOPPED',
@@ -82,6 +83,8 @@ export class InternalReportClient {
       return accepts(data)
         ? { ok: true, value: data }
         : { ok: false, code: 'INTERNAL_CONTRACT' };
+    const busy =
+      response.status === 409 && isRecord(data) && data.code === 'STEP_BUSY';
     const transient =
       (stage === 'generate-section' &&
         response.status === 422 &&
@@ -90,12 +93,13 @@ export class InternalReportClient {
       response.status === 408 ||
       response.status === 429 ||
       response.status >= 500 ||
-      (response.status === 409 && isRecord(data) && data.code === 'STEP_BUSY');
+      busy;
     if (transient) {
       const wait = retryAfterMs(response.headers.get('retry-after'));
       if (wait > maxRetryAfterMs && response.status === 429)
         return { ok: false, code: 'UPSTREAM_RATE_LIMITED' };
-      if (wait > 0) await delay(Math.min(maxRetryAfterMs, wait));
+      if (wait > 0)
+        await delay(Math.min(busy ? timeoutMs : maxRetryAfterMs, wait));
       throw new TransientInternalError(response.status);
     }
     const code = permanentCodes.find(

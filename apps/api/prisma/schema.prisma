@@ -248,6 +248,9 @@ model DocumentGenerationRun {
   sourceSnapshotId   String?
   sourceSnapshot     DocumentSourceSnapshot? @relation(fields: [sourceSnapshotId], references: [id], onDelete: Restrict)
   sections           DocumentGenerationSection[]
+  renders            DocumentGenerationRender[]
+  validationId       String?
+  validation         Json?
   createdAt          DateTime                @default(now())
   updatedAt          DateTime                @updatedAt
 
@@ -275,6 +278,21 @@ model DocumentGenerationSection {
   estimatedCostUsd Float                 @default(0)
 
   @@id([generationId, type, sectionId])
+}
+
+model DocumentGenerationRender {
+  id           String                @id @default(uuid())
+  generationId String
+  run          DocumentGenerationRun @relation(fields: [generationId], references: [id], onDelete: Cascade)
+  type         String
+  revision     Int
+  documentId   String
+  result       Json?
+  leaseToken   String?
+  leaseUntil   DateTime?
+  stale        Boolean @default(false)
+
+  @@unique([generationId, type, revision])
 }
 
 model DocumentGenerationDraft {

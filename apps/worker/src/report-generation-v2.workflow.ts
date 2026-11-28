@@ -1,6 +1,20 @@
-import { task } from '@aikirun/workflow';
 import {
+  task,
+  TaskFailedError,
+  WorkflowRunSuspendedError,
+} from '@aikirun/workflow';
+import {
+  isContentResult,
   isContextResult,
+  isFailureResult,
+  isFinalizationResult,
+  isRenderingResult,
+  isValidationResult,
+  type AssemblyRequest,
+  type FailureRequest,
+  type FinalizeRequest,
+  type FinalizedDocument,
+  type RenderRequest,
   isGenerationPreparation,
   isObligationResult,
   isSectionPlan,
@@ -109,9 +123,91 @@ const generateSection = task({
   },
 });
 
+const validateSections = task({
+  name: 'validate-sections',
+  retry,
+  handler({ timeoutMs, ...input }: Timed<SnapshotReference>) {
+    return workerInternalApi().stage(
+      'validate',
+      input,
+      isValidationResult,
+      timeoutMs,
+    );
+  },
+});
+
+const assembleDocument = task({
+  name: 'assemble-document',
+  retry: { ...retry, maxAttempts: 2 },
+  handler({ timeoutMs, ...input }: Timed<AssemblyRequest>) {
+    return workerInternalApi().stage(
+      'assemble',
+      input,
+      isContentResult,
+      timeoutMs,
+    );
+  },
+});
+
+const renderDocument = task({
+  name: 'render-document',
+  retry,
+  handler({ timeoutMs, ...input }: Timed<RenderRequest>) {
+    return workerInternalApi().stage(
+      'render',
+      input,
+      isRenderingResult,
+      timeoutMs,
+    );
+  },
+});
+
+const finalizeDocument = task({
+  name: 'finalize-document',
+  retry,
+  handler({ timeoutMs, ...input }: Timed<FinalizeRequest>) {
+    return workerInternalApi().stage(
+      'finalize',
+      input,
+      isFinalizationResult,
+      timeoutMs,
+    );
+  },
+});
+
+const recordFailure = task({
+  name: 'record-generation-failure',
+  retry: { ...retry, maxAttempts: 5 },
+  handler({ timeoutMs, ...input }: Timed<FailureRequest>) {
+    return workerInternalApi().stage('fail', input, isFailureResult, timeoutMs);
+  },
+});
+
+class StopGeneration extends Error {
+  constructor(readonly code: string) {
+    super(code);
+  }
+}
+
 function completed<T>(result: InternalResult<T>) {
-  if (!result.ok) throw new Error(result.code);
+  if (!result.ok) throw new StopGeneration(result.code);
   return result.value;
+}
+
+async function completeBatch<T>(pending: Promise<InternalResult<T>>[]) {
+  const outcomes = await Promise.allSettled(pending);
+  // A suspension is SDK control flow. Let Aiki resume the retry before deciding
+  // whether this batch failed, even if another result is already terminal.
+  const suspension = outcomes.find(
+    (outcome) =>
+      outcome.status === 'rejected' &&
+      outcome.reason instanceof WorkflowRunSuspendedError,
+  );
+  if (suspension?.status === 'rejected') throw suspension.reason;
+  return outcomes.map((outcome) => {
+    if (outcome.status === 'rejected') throw outcome.reason;
+    return completed(outcome.value);
+  });
 }
 
 export const reportGenerationV2 = reportGeneration.v('2.0.0', {
@@ -124,41 +220,89 @@ export const reportGenerationV2 = reportGeneration.v('2.0.0', {
       ...reference
     }: ReportGenerationV2Input,
   ) {
-    completed(await prepareGeneration.start(run, reference));
-    const snapshot = {
-      ...reference,
-      ...completed(await createSnapshot.start(run, reference)),
-    };
-    const obligations = completed(
-      await resolveObligations.start(run, snapshot),
-    );
-    const plan = completed(
-      await planSections.start(run, { ...snapshot, ...obligations }),
-    );
-    const sections = plan.documents.flatMap(({ documentType, sections }) =>
-      sections.map((sectionId) => ({ ...snapshot, documentType, sectionId })),
-    );
-    const results = [];
-    const generate = generateSection.with('retry', {
-      ...retry,
-      maxAttempts: sectionAttempts,
-    });
-    for (
-      let offset = 0;
-      offset < sections.length;
-      offset += sectionConcurrency
-    ) {
-      const batch = sections.slice(offset, offset + sectionConcurrency);
-      const contexts = await Promise.all(
-        batch.map((input) => retrieveSectionContext.start(run, input)),
+    let failureCode = 'PREPARATION_FAILED';
+    try {
+      const prepared = completed(await prepareGeneration.start(run, reference));
+      if (prepared.generationId !== reference.generationId)
+        throw new StopGeneration('INTERNAL_CONTRACT');
+      failureCode = 'SNAPSHOT_FAILED';
+      const snapshot = {
+        ...reference,
+        ...completed(await createSnapshot.start(run, reference)),
+      };
+      failureCode = 'SECTION_PLAN_FAILED';
+      const obligations = completed(
+        await resolveObligations.start(run, snapshot),
       );
-      const generated = await Promise.all(
-        batch.map((input, index) =>
-          generate.start(run, { ...input, ...completed(contexts[index]) }),
-        ),
+      const plan = completed(
+        await planSections.start(run, { ...snapshot, ...obligations }),
       );
-      results.push(...generated.map(completed));
+      const sections = plan.documents.flatMap(({ documentType, sections }) =>
+        sections.map((sectionId) => ({ ...snapshot, documentType, sectionId })),
+      );
+      const generate = generateSection.with('retry', {
+        ...retry,
+        maxAttempts: sectionAttempts,
+      });
+      for (
+        let offset = 0;
+        offset < sections.length;
+        offset += sectionConcurrency
+      ) {
+        const batch = sections.slice(offset, offset + sectionConcurrency);
+        failureCode = 'SECTION_CONTEXT_FAILED';
+        const contexts = await completeBatch(
+          batch.map((input) => retrieveSectionContext.start(run, input)),
+        );
+        failureCode = 'SECTION_GENERATION_FAILED';
+        await completeBatch(
+          batch.map((input, index) =>
+            generate.start(run, { ...input, ...contexts[index] }),
+          ),
+        );
+      }
+      failureCode = 'DOCUMENT_VALIDATION_FAILED';
+      const validation = completed(await validateSections.start(run, snapshot));
+      const documents: FinalizedDocument[] = [];
+      for (const { documentType } of plan.documents) {
+        failureCode = 'ASSEMBLY_FAILED';
+        const content = completed(
+          await assembleDocument.start(run, {
+            ...snapshot,
+            ...validation,
+            documentType,
+          }),
+        );
+        for (let revision = 1; revision <= 4; revision++) {
+          const input = { ...reference, ...content, documentType, revision };
+          failureCode = 'RENDER_FAILED';
+          const rendered = completed(await renderDocument.start(run, input));
+          failureCode = 'FINALIZATION_FAILED';
+          const published = completed(
+            await finalizeDocument.start(run, { ...input, ...rendered }),
+          );
+          if (published.status === 'COMPLETED') {
+            documents.push({
+              documentId: published.documentId,
+              version: published.version,
+            });
+            break;
+          }
+          if (revision === 4) throw new StopGeneration('RENDER_CONFLICT');
+        }
+      }
+      return { generationId: reference.generationId, documents };
+    } catch (error) {
+      if (
+        !(error instanceof StopGeneration) &&
+        !(error instanceof TaskFailedError)
+      )
+        throw error;
+      const code = error instanceof StopGeneration ? error.code : failureCode;
+      completed(
+        await recordFailure.start(run, { ...reference, failureCode: code }),
+      );
+      throw new StopGeneration(code);
     }
-    return { generationId: reference.generationId, sections: results };
   },
 });

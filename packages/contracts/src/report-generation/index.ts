@@ -126,3 +126,47 @@ export function isContextResult(value: unknown): value is ContextResult {
 export function isSectionResult(value: unknown): value is SectionResult {
   return isRecord(value) && isJobIdentifier(value.sectionResultId);
 }
+
+export type ValidationResult = { validationId: string };
+export type ContentResult = { contentId: string };
+export type RenderingResult = { renderId: string };
+export type FinalizedDocument = { documentId: string; version: number };
+export type FinalizationResult =
+  | ({ status: 'COMPLETED' } & FinalizedDocument)
+  | { status: 'RENDER_STALE' };
+export type FailureResult = { recorded: true };
+
+export type AssemblyRequest = SnapshotReference &
+  ValidationResult & { documentType: string };
+export type RenderRequest = GenerationReference &
+  ContentResult & { documentType: string; revision: number };
+export type FinalizeRequest = RenderRequest & RenderingResult;
+export type FailureRequest = GenerationReference & { failureCode: string };
+
+export function isValidationResult(value: unknown): value is ValidationResult {
+  return isRecord(value) && isJobIdentifier(value.validationId);
+}
+
+export function isContentResult(value: unknown): value is ContentResult {
+  return isRecord(value) && isJobIdentifier(value.contentId);
+}
+
+export function isRenderingResult(value: unknown): value is RenderingResult {
+  return isRecord(value) && isJobIdentifier(value.renderId);
+}
+
+export function isFinalizationResult(
+  value: unknown,
+): value is FinalizationResult {
+  return (
+    isRecord(value) &&
+    (value.status === 'RENDER_STALE' ||
+      (value.status === 'COMPLETED' &&
+        isJobIdentifier(value.documentId) &&
+        isAttempt(value.version)))
+  );
+}
+
+export function isFailureResult(value: unknown): value is FailureResult {
+  return isRecord(value) && value.recorded === true;
+}
