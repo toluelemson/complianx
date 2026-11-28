@@ -248,6 +248,14 @@ export type DocumentClaimDecision =
 export type DocumentDraftSection = {
   id: string;
   title: string;
+  templateSectionId?: string;
+  generationStatus?: 'GENERATED' | 'GAP_ONLY' | 'EXCLUDED';
+  reviewStatus?: 'PENDING';
+  generatedAt?: string;
+  sourceSnapshotId?: string;
+  modelId?: string;
+  promptVersion?: string;
+  checklist?: DocumentTemplateChecklist;
   claims: Array<{
     id: string;
     text: string;
@@ -379,7 +387,43 @@ export type ReminderItem = {
 
 export type BulkTemplateAction = 'share' | 'unshare' | 'delete';
 
+export type DocumentTemplateChecklist = {
+  id: string;
+  title: string;
+  evidenceCategories: string[];
+  evidenceStatus: 'APPROVED_LINKS' | 'DOCUMENTED' | 'MISSING';
+  checks: Array<{
+    id: string;
+    label: string;
+    reference?: string;
+    status:
+      | 'CAPTURED'
+      | 'MISSING'
+      | 'VERIFY_APPLICABILITY'
+      | 'OUTSIDE_RECORDED_SCOPE';
+  }>;
+};
+export type DocumentReadiness = {
+  documentType: string;
+  templateId: string;
+  templateVersion: string;
+  frameworkKey: string;
+  regulatoryContentVersion: string | null;
+  applicability:
+    | 'RECORDED_SCOPE'
+    | 'OUTSIDE_RECORDED_SCOPE'
+    | 'REQUIRES_REVIEW'
+    | 'GENERAL';
+  classificationReview: 'PENDING' | 'REVIEWED' | 'OVERRIDDEN' | null;
+  status: 'ready' | 'partial' | 'insufficient';
+  capturedChecks: number;
+  applicableChecks: number;
+  sections: DocumentTemplateChecklist[];
+  missingInformation: string[];
+};
+
 export type GenerationReadiness = {
+  documents?: DocumentReadiness[];
   score: number;
   status: 'ready' | 'partial' | 'insufficient';
   generationMode: 'full' | 'draft' | 'gap_only';

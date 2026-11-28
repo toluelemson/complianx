@@ -1,4 +1,7 @@
-import type { DocumentDraftSection } from '@complianx/contracts/ai-systems';
+import type {
+  DocumentDraftSection,
+  DocumentTemplateChecklist,
+} from '@complianx/contracts/ai-systems';
 import { Injectable, Logger } from '@nestjs/common';
 import axios, { type AxiosInstance } from 'axios';
 import { ConfigService } from '@nestjs/config';
@@ -13,10 +16,16 @@ import {
   TechnicalOverviewOutput,
 } from './document-output';
 
-export const DOCUMENT_PROMPT_VERSION = 'document-draft-3';
+export const DOCUMENT_PROMPT_VERSION = 'document-draft-4';
 
 type DocumentMode = 'technical' | 'model_card' | 'risk' | 'nist_rmf';
 type GenerationMode = DocumentMode | 'section_helper';
+export type DraftSectionDescriptor = {
+  id: string;
+  title: string;
+  checklist?: DocumentTemplateChecklist;
+  skip?: 'GAP_ONLY' | 'EXCLUDED';
+};
 export type DocumentSectionContext = {
   input: Record<string, unknown>;
   regulatory: DocumentRegulatoryContext;
@@ -142,44 +151,94 @@ export class LlmService {
     mode: DocumentMode,
     regulatory: DocumentRegulatoryContext,
     focus: (title: string) => DocumentSectionContext,
+    template?: DraftSectionDescriptor[],
   ): Promise<{ markdown: string; sections: DocumentDraftSection[] }> {
     if (!this.client) throw new LlmConfigurationError();
     try {
-      const titles = documentSections[mode];
+      const requested =
+        template ??
+        documentSections[mode].map(
+          (title) =>
+            ({
+              id: title
+                .toLowerCase()
+                .replace(/[^a-z0-9]+/g, '-')
+                .replace(/-$/, ''),
+              title,
+            }) satisfies DraftSectionDescriptor,
+        );
+      const descriptors: DraftSectionDescriptor[] = requested;
       const sections: DocumentDraftSection[] = [];
       const concurrency = 3;
-      for (let index = 0; index < titles.length; index += concurrency) {
+      for (let index = 0; index < descriptors.length; index += concurrency) {
         const batch = await Promise.all(
-          titles.slice(index, index + concurrency).map(async (title) => {
-            const id = title
-              .toLowerCase()
-              .replace(/[^a-z0-9]+/g, '-')
-              .replace(/-$/, '');
-            const context = focus(title);
-            const response = await this.generateSection(
-              mode,
-              title,
-              JSON.stringify(context),
-              context.regulatory,
-              context.evidence,
-            );
-            return {
-              id,
-              title,
-              claims: response.claims.map((claim, index) => ({
-                ...claim,
-                id: `${id}:${index + 1}`,
-              })),
-              regulatoryReferences: response.regulatoryReferences,
-              missingInformation: [
-                ...response.missingInformation,
-                ...(context.input.evidenceGap === null ||
-                typeof context.input.evidenceGap !== 'string'
-                  ? []
-                  : [{ description: context.input.evidenceGap }]),
-              ],
-            };
-          }),
+          descriptors
+            .slice(index, index + concurrency)
+            .map(
+              async ({
+                id,
+                title,
+                checklist,
+                skip,
+              }): Promise<DocumentDraftSection> => {
+                const missingInformation =
+                  checklist?.checks.flatMap((check) =>
+                    check.status === 'MISSING' ||
+                    check.status === 'VERIFY_APPLICABILITY'
+                      ? [
+                          {
+                            description:
+                              check.status === 'VERIFY_APPLICABILITY'
+                                ? `Confirm whether ${check.label.toLowerCase()} applies.`
+                                : check.label,
+                          },
+                        ]
+                      : [],
+                  ) ?? [];
+                if (skip) {
+                  return {
+                    id,
+                    title,
+                    templateSectionId: id,
+                    generationStatus: skip,
+                    reviewStatus: 'PENDING',
+                    checklist,
+                    claims: [],
+                    regulatoryReferences: [],
+                    missingInformation,
+                  };
+                }
+                const context = focus(title);
+                const response = await this.generateSection(
+                  mode,
+                  title,
+                  JSON.stringify(context),
+                  context.regulatory,
+                  context.evidence,
+                );
+                return {
+                  id,
+                  title,
+                  templateSectionId: id,
+                  generationStatus: 'GENERATED',
+                  reviewStatus: 'PENDING',
+                  checklist,
+                  claims: response.claims.map((claim, index) => ({
+                    ...claim,
+                    id: `${id}:${index + 1}`,
+                  })),
+                  regulatoryReferences: response.regulatoryReferences,
+                  missingInformation: [
+                    ...missingInformation,
+                    ...response.missingInformation,
+                    ...(context.input.evidenceGap === null ||
+                    typeof context.input.evidenceGap !== 'string'
+                      ? []
+                      : [{ description: context.input.evidenceGap }]),
+                  ],
+                };
+              },
+            ),
         );
         sections.push(...batch);
       }
@@ -327,6 +386,14 @@ export class LlmService {
     return [
       `# ${title}`,
       '',
+      ...(section.generationStatus === 'EXCLUDED'
+        ? ['- Outside the scope recorded in the assessment.']
+        : []),
+      ...(section.checklist
+        ? [
+            `- **Evidence coverage:** ${asMarkdownText(section.checklist.evidenceStatus.replaceAll('_', ' ').toLowerCase())}`,
+          ]
+        : []),
       ...section.claims.map((claim) => {
         const related = claim.evidenceReferences.map(
           ({ citationKey, version, passageId }) =>
@@ -345,7 +412,9 @@ export class LlmService {
         ({ description }) =>
           `- **Missing information:** ${asMarkdownText(description)}`,
       ),
-      ...(section.claims.length || section.missingInformation.length
+      ...(section.generationStatus === 'EXCLUDED' ||
+      section.claims.length ||
+      section.missingInformation.length
         ? []
         : ['- Insufficient information for this section.']),
       '',

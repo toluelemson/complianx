@@ -1,3 +1,4 @@
+import type { DocumentSectionDefinition } from './document-templates';
 import type { DocumentEvidencePassage } from '@complianx/contracts/ai-systems';
 import type { ExtractedArtifact } from '../../../evidence/application/extraction/evidence-extraction.service';
 import type { DocumentRegulatoryContext } from '../../../../platform/ai/document-output';
@@ -81,17 +82,44 @@ export function focusReportSection(
   regulatory: DocumentRegulatoryContext,
   artifacts: ExtractedArtifact[],
   passages: DocumentEvidencePassage[],
+  definition?: DocumentSectionDefinition,
 ): DocumentSectionContext {
   const keys = new Set(
     sectionSources
       .filter(([pattern]) => pattern.test(title))
       .flatMap(([, keys]) => keys),
   );
+  if (definition) {
+    for (const requirement of definition.requirements) {
+      for (const source of requirement.sources) {
+        const name = source.split('.')[0];
+        if (name !== 'profile') keys.add(name);
+      }
+    }
+  }
   if (!keys.size) keys.add('system_overview');
   const facts = Object.fromEntries(
-    [...keys].flatMap((key) =>
-      key in sectionContent ? [[key, sectionContent[key]]] : [],
-    ),
+    [...keys].flatMap((key) => {
+      const source = sectionContent[key];
+      if (!source || typeof source !== 'object' || Array.isArray(source))
+        return [];
+      if (key !== 'annex_iv' || !definition) return [[key, source]];
+      const allowed = definition.requirements
+        .flatMap((requirement) => [
+          ...requirement.sources,
+          ...(requirement.applicableWhen ? [requirement.applicableWhen] : []),
+        ])
+        .filter((field) => field.startsWith('annex_iv.'))
+        .map((field) => field.slice('annex_iv.'.length));
+      return [
+        [
+          key,
+          Object.fromEntries(
+            Object.entries(source).filter(([field]) => allowed.includes(field)),
+          ),
+        ],
+      ];
+    }),
   );
   const query = tokens(`${title} ${[...keys].join(' ')}`);
   const titleTokens = tokens(title);
@@ -134,6 +162,10 @@ export function focusReportSection(
     input: {
       profile,
       sections: facts,
+      templateChecks: definition?.requirements.map(
+        ({ id, label, reference }) => ({ id, label, reference }),
+      ),
+      expectedEvidenceCategories: definition?.evidenceCategories,
       evidenceGap:
         relevantEvidence.length === 0
           ? 'No relevant approved passage was available for this section.'
@@ -141,6 +173,14 @@ export function focusReportSection(
     },
     regulatory: {
       ...regulatory,
+      legalReferences: [
+        ...new Set([
+          ...regulatory.legalReferences,
+          ...(definition?.requirements.flatMap(({ reference }) =>
+            reference ? [reference] : [],
+          ) ?? []),
+        ]),
+      ],
       obligations: regulatory.obligations.filter(({ id }) =>
         includeIds.has(id),
       ),

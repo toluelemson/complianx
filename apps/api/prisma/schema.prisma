@@ -103,6 +103,7 @@ model Project {
   sections                 Section[]
   documents                Document[]
   documentSourceSnapshots  DocumentSourceSnapshot[]
+  documentGenerationDrafts DocumentGenerationDraft[]
   artifacts                SectionArtifact[]
   reminders                Reminder[]
   statusEvents             ProjectStatusEvent[]
@@ -190,8 +191,29 @@ model DocumentSourceSnapshot {
   content   Json
   createdAt DateTime   @default(now())
   documents Document[]
+  drafts    DocumentGenerationDraft[]
 
   @@unique([projectId, checksum])
+}
+
+model DocumentGenerationDraft {
+  operationKey            String @id
+  projectId               String
+  project                 Project @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  sourceSnapshotId        String
+  sourceSnapshot          DocumentSourceSnapshot @relation(fields: [sourceSnapshotId], references: [id], onDelete: Restrict)
+  type                    String
+  templateVersion         String
+  regulatoryContentVersion String?
+  sections                Json
+  evidence                Json
+  markdown                String
+  modelId                 String
+  promptVersion           String
+  createdAt               DateTime @default(now())
+
+  @@index([projectId])
+  @@index([sourceSnapshotId])
 }
 
 model DocumentContent {

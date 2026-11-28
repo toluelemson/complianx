@@ -18,6 +18,8 @@ import {
 export interface DocumentRegulatoryContext {
   assessmentId: string | null;
   classificationId: string | null;
+  highRisk?: boolean | null;
+  inScope?: boolean | null;
   assessmentVersion: number | null;
   category: string | null;
   reviewStatus: 'PENDING' | 'REVIEWED' | 'OVERRIDDEN' | null;

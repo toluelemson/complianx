@@ -5,7 +5,11 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma, type Document } from '@prisma/client';
+import {
+  Prisma,
+  type Document,
+  type DocumentGenerationDraft,
+} from '@prisma/client';
 import { createHash, randomUUID } from 'node:crypto';
 import { PrismaService } from '../../../../platform/database/prisma.service';
 import { ProjectsService } from '../../../ai-systems/application/projects/projects.service';
@@ -24,7 +28,13 @@ import {
 } from './section-evidence-retrieval';
 import { PdfService } from '../../../../platform/pdf/pdf.service';
 import { MonetizationService } from '../../../subscriptions/application/monetization.service';
-import { ReadinessService } from '../readiness/readiness.service';
+import {
+  checkDocumentReadiness,
+  combineDocumentReadiness,
+} from '../readiness/document-readiness';
+import { getDocumentDefinition } from './document-templates';
+import { validGroundingEvidence } from '../../../evidence/application/extraction/grounding-evidence-policy';
+import type { GeneratedDocumentType } from './document-types';
 import { ReportCompositionService } from './report-composition.service';
 import { AuditService } from '../../../audit/application/audit.service';
 import {
@@ -35,14 +45,14 @@ import { canonicalizeManifest } from '../readiness-report/compliance-package-man
 import {
   currentReportObligations,
   reportProjectSelect,
+  reportProfile,
+  type ReportProject,
   resolveDocumentRegulatoryContext,
   resolveDocumentRequirements,
 } from './document-regulatory-context';
 import { DOCUMENT_SPECS, resolveDocumentTypes } from './document-types';
 
 type GenerationOptions = { companyId?: string; regeneratedFromId?: string };
-
-const TEMPLATE_VERSION = 'report-markdown-1';
 
 @Injectable()
 export class GeneratorService {
@@ -55,35 +65,26 @@ export class GeneratorService {
     private readonly llmService: LlmService,
     private readonly pdfService: PdfService,
     private readonly monetization: MonetizationService,
-    private readonly readinessService: ReadinessService,
     private readonly composition: ReportCompositionService,
     @Inject(FILE_STORAGE) private readonly storage: FileStorage,
     private readonly audit: AuditService,
     private readonly extraction: EvidenceExtractionService,
   ) {}
 
-  async getReadiness(projectId: string, userId: string, companyId?: string) {
-    await this.projectsService.assertOwnership(projectId, userId, companyId);
-    const sections = await this.prisma.section.findMany({
-      where: { projectId },
-      include: { artifacts: { select: { id: true } } },
-    });
-    const obligations = await this.prisma.aiSystemObligation.findMany({
-      where: { projectId },
-      include: {
-        obligation: { select: { title: true } },
-        _count: { select: { evidence: true } },
-      },
-    });
-    return this.readinessService.assess(
-      sections,
-      obligations.map((item) => ({
-        id: item.id,
-        title: item.obligation.title,
-        status: item.status,
-        evidenceCount: item._count.evidence,
-      })),
+  async getReadiness(
+    projectId: string,
+    userId: string,
+    companyId?: string,
+    requestedTypes?: string[],
+  ) {
+    const owner = await this.projectsService.assertOwnership(
+      projectId,
+      userId,
+      companyId,
     );
+    const types = resolveDocumentTypes(requestedTypes);
+    const project = await this.readProject(projectId, owner.companyId);
+    return combineDocumentReadiness(this.plan(project, types).documents);
   }
 
   async getRegenerationType(
@@ -119,6 +120,7 @@ export class GeneratorService {
       type: (typeof types)[number];
       operationKey: string;
       keys: string[];
+      staged: DocumentGenerationDraft | null;
     }[] = [];
     for (const type of types) {
       const operationKey = `${projectId}:${operationId}:${type}`;
@@ -131,19 +133,15 @@ export class GeneratorService {
         keys,
       );
       if (existing) completed.set(type, existing);
-      else pending.push({ type, operationKey, keys });
+      else {
+        const staged = await this.prisma.documentGenerationDraft.findUnique({
+          where: { operationKey, projectId, type },
+        });
+        pending.push({ type, operationKey, keys, staged });
+      }
     }
     if (!pending.length) return types.map((type) => completed.get(type)!);
 
-    const project = await this.prisma.$transaction(
-      (tx) =>
-        tx.project.findUnique({
-          where: { id: projectId, companyId: ownerProject.companyId },
-          select: reportProjectSelect,
-        }),
-      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
-    );
-    if (!project) throw new NotFoundException('Project not found');
     if (options.regeneratedFromId) {
       const base = await this.prisma.document.findFirst({
         where: {
@@ -156,81 +154,13 @@ export class GeneratorService {
       if (!base || types.length !== 1)
         throw new NotFoundException('Document not found');
     }
-    const readiness = this.readinessService.assess(
-      project.sections,
-      currentReportObligations(project).map((item) => ({
-        id: item.id,
-        title: item.obligation.title,
-        status: item.status,
-        evidenceCount: item._count.evidence,
-      })),
-    );
-    if (readiness.status === 'insufficient') {
-      throw new BadRequestException({
-        message:
-          'Complete the missing project information before generating documents.',
-        code: 'READINESS_BLOCKED',
-        readiness,
-      });
-    }
-    const profile = {
-      name: project.name,
-      company: project.company?.name ?? null,
-      industry: project.industry,
-      description: project.description,
-      businessPurpose: project.businessPurpose,
-      intendedUse: project.intendedUse,
-      intendedUsers: project.intendedUsers,
-      affectedPersons: project.affectedPersons,
-      deploymentGeography: project.deploymentGeography,
-      lifecycleStage: project.lifecycleStage,
-    };
-    const sections = project.sections.map((section) => ({
-      ...section,
-      artifacts: section.artifacts.filter(
-        (artifact) => artifact.projectId === projectId,
-      ),
-    }));
-    const regulatory = resolveDocumentRegulatoryContext(project);
-    const obligations = currentReportObligations(project);
-    const linkedArtifactIds = obligations.flatMap(({ evidence }) =>
-      evidence.flatMap(({ artifactId }) => (artifactId ? [artifactId] : [])),
-    );
-    const extracted = await this.extraction.capture(
-      projectId,
-      linkedArtifactIds,
-      new Date(),
-    );
-    const evidence = evidencePassageIndex(extracted, obligations);
-    const input = {
-      profile,
-      sections: this.composition.mergeSections(sections),
-    };
-    const snapshot = JSON.parse(
-      JSON.stringify({
-        input,
-        regulatory,
-        traceability: resolveDocumentRequirements(
-          project,
-          new Set(evidence.map(({ artifactId }) => artifactId)),
-        ),
-        readiness,
-        evidence,
-        extraction: extracted.map(({ passages, ...artifact }) => ({
-          ...artifact,
-          passageCount: passages.length,
-        })),
-        sectionVersions: sections.map(({ id, updatedAt }) => ({
-          id,
-          updatedAt,
-        })),
-      }),
-    ) as Prisma.InputJsonObject;
-    const snapshotChecksum = createHash('sha256')
-      .update(canonicalizeManifest(snapshot))
-      .digest('hex');
-    const appendixMarkdown = this.buildEvidenceAppendix(sections);
-    for (const { type, operationKey, keys } of pending) {
+    const newTypes = pending
+      .filter(({ staged }) => !staged)
+      .map(({ type }) => type);
+    const prepared = newTypes.length
+      ? await this.prepareDrafts(projectId, ownerProject.companyId, newTypes)
+      : null;
+    for (const { type, operationKey, keys, staged } of pending) {
       const spec = DOCUMENT_SPECS[type];
       const id = randomUUID();
       const fileName = `${id}.pdf`;
@@ -244,36 +174,10 @@ export class GeneratorService {
       let rendered = false;
       let beganPersistence = false;
       try {
-        const draft = await this.llmService.generateDraft(
-          spec.mode,
-          regulatory,
-          (title) =>
-            focusReportSection(
-              title,
-              profile,
-              input.sections,
-              regulatory,
-              extracted,
-              evidence,
-            ),
-        );
-        const cited = new Set(
-          draft.sections.flatMap(({ claims }) =>
-            claims.flatMap(({ evidenceReferences }) =>
-              evidenceReferences.map(evidenceKey),
-            ),
-          ),
-        );
-        const finalMarkdown = [
-          this.buildProvenanceNotice(),
-          readiness.status === 'partial'
-            ? this.buildReadinessNotice(readiness)
-            : '',
-          draft.markdown,
-          appendixMarkdown,
-        ]
-          .filter(Boolean)
-          .join('\n\n');
+        const draft =
+          staged ??
+          (await this.stageDraft(projectId, type, operationKey, prepared!));
+        const finalMarkdown = draft.markdown;
         const html = this.composition.renderHtml(spec.label, finalMarkdown);
         await this.storage.ensure(this.storageBucket);
         rendered = true;
@@ -298,21 +202,6 @@ export class GeneratorService {
             where: { projectId, type },
             _max: { version: true },
           });
-          const source =
-            (await tx.documentSourceSnapshot.findUnique({
-              where: {
-                projectId_checksum: { projectId, checksum: snapshotChecksum },
-              },
-              select: { id: true },
-            })) ??
-            (await tx.documentSourceSnapshot.create({
-              data: {
-                projectId,
-                checksum: snapshotChecksum,
-                content: snapshot,
-              },
-              select: { id: true },
-            }));
           if (current) {
             await tx.document.update({
               where: { id: current.id },
@@ -330,16 +219,13 @@ export class GeneratorService {
               operationId,
               version: (latest._max.version ?? 0) + 1,
               frameworkKey: spec.frameworkKey,
-              regulatoryContentVersion:
-                spec.frameworkKey === 'eu-ai-act'
-                  ? regulatory.regulatoryContentVersion
-                  : null,
-              templateVersion: TEMPLATE_VERSION,
-              sourceSnapshotId: source.id,
+              regulatoryContentVersion: draft.regulatoryContentVersion,
+              templateVersion: draft.templateVersion,
+              sourceSnapshotId: draft.sourceSnapshotId,
               contentChecksum,
               fileChecksum,
-              modelId: this.llmService.modelId,
-              promptVersion: DOCUMENT_PROMPT_VERSION,
+              modelId: draft.modelId,
+              promptVersion: draft.promptVersion,
               regeneratedFromId: options.regeneratedFromId,
               approvalState: 'DRAFT',
               lifecycleStatus: 'CURRENT',
@@ -349,12 +235,8 @@ export class GeneratorService {
           await tx.documentContent.create({
             data: {
               documentId: id,
-              sections: JSON.parse(
-                JSON.stringify(draft.sections),
-              ) as Prisma.InputJsonValue,
-              evidence: evidence.filter((passage) =>
-                cited.has(evidenceKey(passage)),
-              ),
+              sections: draft.sections as Prisma.InputJsonArray,
+              evidence: draft.evidence as Prisma.InputJsonArray,
             },
           });
           if (ownerProject.companyId) {
@@ -388,7 +270,7 @@ export class GeneratorService {
                   : 'DOCUMENT_GENERATED',
                 afterSnapshot: {
                   version: document.version,
-                  sourceSnapshotId: source.id,
+                  sourceSnapshotId: draft.sourceSnapshotId,
                   fileChecksum,
                 },
               },
@@ -424,6 +306,227 @@ export class GeneratorService {
       }
     }
     return types.map((type) => completed.get(type)!);
+  }
+
+  private async readProject(projectId: string, companyId: string | null) {
+    const project = await this.prisma.$transaction(
+      (tx) =>
+        tx.project.findUnique({
+          where: { id: projectId, companyId },
+          select: reportProjectSelect,
+        }),
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+    );
+    if (!project) throw new NotFoundException('Project not found');
+    return project;
+  }
+
+  private plan(project: ReportProject, types: GeneratedDocumentType[]) {
+    const profile = reportProfile(project);
+    const regulatory = resolveDocumentRegulatoryContext(project);
+    const obligations = currentReportObligations(project);
+    const linked = new Set(
+      obligations.flatMap(({ evidence }) =>
+        evidence.flatMap(({ artifactId }) => (artifactId ? [artifactId] : [])),
+      ),
+    );
+    const now = new Date();
+    const sections = project.sections.map((section) => ({
+      ...section,
+      artifacts: section.artifacts.filter(
+        ({ projectId }) => projectId === project.id,
+      ),
+    }));
+    const sectionsByName = this.composition.mergeSections(sections);
+    const approvedEvidenceSections = new Set(
+      sections
+        .filter((section) =>
+          section.artifacts.some(
+            (artifact) =>
+              linked.has(artifact.id) &&
+              validGroundingEvidence(artifact, project.id, now),
+          ),
+        )
+        .map(({ name }) => name),
+    );
+    const evidenceCategories = new Set<string>(
+      project.documentationItems.map(({ documentType }) => documentType),
+    );
+    const documents = types.map((type) =>
+      checkDocumentReadiness(type, {
+        profile,
+        sections: sectionsByName,
+        regulatory,
+        evidenceCategories,
+        approvedEvidenceSections,
+      }),
+    );
+    return {
+      profile,
+      regulatory,
+      obligations,
+      linked,
+      sections,
+      sectionsByName,
+      documents,
+    };
+  }
+
+  private async prepareDrafts(
+    projectId: string,
+    companyId: string | null,
+    types: GeneratedDocumentType[],
+  ) {
+    const project = await this.readProject(projectId, companyId);
+    const plan = this.plan(project, types);
+    const readiness = combineDocumentReadiness(plan.documents);
+    if (readiness.status === 'insufficient') {
+      throw new BadRequestException({
+        message:
+          'Complete the missing project information before generating documents.',
+        code: 'READINESS_BLOCKED',
+        readiness,
+      });
+    }
+    const extracted = await this.extraction.capture(
+      projectId,
+      [...plan.linked],
+      new Date(),
+    );
+    const evidence = evidencePassageIndex(extracted, plan.obligations);
+    const snapshot = JSON.parse(
+      JSON.stringify({
+        input: { profile: plan.profile, sections: plan.sectionsByName },
+        regulatory: plan.regulatory,
+        traceability: resolveDocumentRequirements(
+          project,
+          new Set(evidence.map(({ artifactId }) => artifactId)),
+        ),
+        readiness,
+        templates: types.map((type) => ({
+          type,
+          ...getDocumentDefinition(type),
+        })),
+        evidence,
+        extraction: extracted.map(({ passages, ...artifact }) => ({
+          ...artifact,
+          passageCount: passages.length,
+        })),
+        sectionVersions: plan.sections.map(({ id, updatedAt }) => ({
+          id,
+          updatedAt,
+        })),
+      }),
+    ) as Prisma.InputJsonObject;
+    const checksum = createHash('sha256')
+      .update(canonicalizeManifest(snapshot))
+      .digest('hex');
+    const source = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Project" WHERE id = ${projectId} FOR UPDATE`;
+      return (
+        (await tx.documentSourceSnapshot.findUnique({
+          where: { projectId_checksum: { projectId, checksum } },
+          select: { id: true },
+        })) ??
+        (await tx.documentSourceSnapshot.create({
+          data: { projectId, checksum, content: snapshot },
+          select: { id: true },
+        }))
+      );
+    });
+    return { ...plan, evidence, extracted, sourceSnapshotId: source.id };
+  }
+
+  private async stageDraft(
+    projectId: string,
+    type: GeneratedDocumentType,
+    operationKey: string,
+    prepared: Awaited<ReturnType<GeneratorService['prepareDrafts']>>,
+  ) {
+    const plan = prepared.documents.find(
+      ({ documentType }) => documentType === type,
+    );
+    if (!plan) throw new Error('Missing document template plan');
+    const template = getDocumentDefinition(type);
+    const draft = await this.llmService.generateDraft(
+      DOCUMENT_SPECS[type].mode,
+      prepared.regulatory,
+      (title) =>
+        focusReportSection(
+          title,
+          prepared.profile,
+          prepared.sectionsByName,
+          prepared.regulatory,
+          prepared.extracted,
+          prepared.evidence,
+          template.sections.find((section) => section.title === title),
+        ),
+      plan.sections.map((checklist) => ({
+        id: checklist.id,
+        title: checklist.title,
+        checklist,
+        skip: checklist.checks.every(
+          ({ status }) => status === 'OUTSIDE_RECORDED_SCOPE',
+        )
+          ? 'EXCLUDED'
+          : checklist.checks.some(({ status }) => status === 'CAPTURED') ||
+              checklist.evidenceStatus === 'APPROVED_LINKS'
+            ? undefined
+            : 'GAP_ONLY',
+      })),
+    );
+    const cited = new Set(
+      draft.sections.flatMap(({ claims }) =>
+        claims.flatMap(({ evidenceReferences }) =>
+          evidenceReferences.map(evidenceKey),
+        ),
+      ),
+    );
+    const generatedAt = new Date();
+    const sections = draft.sections.map((section) => ({
+      ...section,
+      sourceSnapshotId: prepared.sourceSnapshotId,
+      generatedAt: generatedAt.toISOString(),
+      modelId: this.llmService.modelId,
+      promptVersion: DOCUMENT_PROMPT_VERSION,
+    }));
+    const markdown = [
+      this.buildProvenanceNotice(),
+      plan.status === 'partial'
+        ? this.buildReadinessNotice(combineDocumentReadiness([plan]))
+        : '',
+      draft.markdown,
+      this.buildEvidenceAppendix(prepared.sections),
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Project" WHERE id = ${projectId} FOR UPDATE`;
+      return (
+        (await tx.documentGenerationDraft.findUnique({
+          where: { operationKey, projectId, type },
+        })) ??
+        (await tx.documentGenerationDraft.create({
+          data: {
+            operationKey,
+            projectId,
+            type,
+            sourceSnapshotId: prepared.sourceSnapshotId,
+            templateVersion: plan.templateVersion,
+            regulatoryContentVersion: plan.regulatoryContentVersion,
+            modelId: this.llmService.modelId,
+            promptVersion: DOCUMENT_PROMPT_VERSION,
+            sections: JSON.parse(
+              JSON.stringify(sections),
+            ) as Prisma.InputJsonValue,
+            evidence: prepared.evidence.filter((passage) =>
+              cited.has(evidenceKey(passage)),
+            ),
+            markdown,
+          },
+        }))
+      );
+    });
   }
 
   private findCompleted(

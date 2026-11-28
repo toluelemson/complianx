@@ -12,6 +12,7 @@ describe('GeneratorService document lifecycle', () => {
     },
     documentSourceSnapshot: { findUnique: jest.fn(), create: jest.fn() },
     documentContent: { create: jest.fn() },
+    documentGenerationDraft: { findUnique: jest.fn(), create: jest.fn() },
     $transaction: jest.fn(),
     $queryRaw: jest.fn(),
   };
@@ -23,7 +24,6 @@ describe('GeneratorService document lifecycle', () => {
     commitDocumentReservation: jest.fn(),
     releaseDocumentReservation: jest.fn(),
   };
-  const readiness = { assess: jest.fn() };
   const composition = { mergeSections: jest.fn(), renderHtml: jest.fn() };
   const storage = {
     ensure: jest.fn(),
@@ -38,7 +38,6 @@ describe('GeneratorService document lifecycle', () => {
     llm as never,
     pdf as never,
     monetization as never,
-    readiness as never,
     composition as never,
     storage as never,
     audit as never,
@@ -48,6 +47,8 @@ describe('GeneratorService document lifecycle', () => {
   const fixture = {
     id: 'project-1',
     name: 'Fixture',
+    intendedUse: 'Synthetic test',
+    documentationItems: [],
     company: { name: 'Fixture org' },
     assessments: [],
     obligations: [],
@@ -72,20 +73,19 @@ describe('GeneratorService document lifecycle', () => {
     prisma.document.findUnique.mockResolvedValue(null);
     prisma.document.aggregate.mockResolvedValue({ _max: { version: 0 } });
     prisma.document.create.mockImplementation(async ({ data }) => data);
+    prisma.documentGenerationDraft.findUnique.mockResolvedValue(null);
+    prisma.documentGenerationDraft.create.mockImplementation(
+      async ({ data }) => data,
+    );
     prisma.documentSourceSnapshot.create.mockResolvedValue({
       id: 'snapshot-1',
     });
     prisma.$transaction.mockImplementation(
       async (callback: (tx: typeof prisma) => unknown) => callback(prisma),
     );
-    readiness.assess.mockReturnValue({
-      status: 'ready',
-      score: 100,
-      summary: 'Ready',
-      missingCriticalFields: [],
-      weakSections: [],
+    composition.mergeSections.mockReturnValue({
+      risk_assessment: { risks: 'Synthetic recorded risk' },
     });
-    composition.mergeSections.mockReturnValue({});
     composition.renderHtml.mockReturnValue('<html />');
     pdf.htmlToPdf.mockResolvedValue(Buffer.from('%PDF-1.7'));
     storage.resolve.mockReturnValue('/tmp/file.pdf');

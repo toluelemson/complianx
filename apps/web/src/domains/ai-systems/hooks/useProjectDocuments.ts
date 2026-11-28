@@ -116,6 +116,13 @@ export function useProjectDocuments(
     usageQuery.data,
   ]);
 
+  const hasMissingRequiredInformation = (types: string[]) =>
+    readiness?.documents?.length
+      ? readiness.documents.some(
+          ({ documentType, status }) =>
+            types.includes(documentType) && status === 'insufficient',
+        )
+      : readiness?.status === 'insufficient';
   const handleGenerateClick = () => {
     if (!isOwner)
       return void toast.error(
@@ -125,7 +132,7 @@ export function useProjectDocuments(
       return void toast.error(
         'Select at least one framework before generating',
       );
-    if (readiness?.status === 'insufficient')
+    if (hasMissingRequiredInformation(selectedDocumentTypes))
       return void toast.error(
         'Add the missing project information before generating documentation.',
       );
@@ -151,9 +158,9 @@ export function useProjectDocuments(
     }
     generateMutation.mutate({ documentTypes: selectedDocumentTypes });
   };
-  const handleRegenerate = (documentId: string) => {
+  const handleRegenerate = (documentId: string, type: string) => {
     if (!isOwner || generateMutation.isPending) return;
-    if (readiness?.status === 'insufficient') {
+    if (hasMissingRequiredInformation([type])) {
       toast.error(
         'Complete the missing project information before generating a new version.',
       );

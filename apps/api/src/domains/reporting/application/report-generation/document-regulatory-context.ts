@@ -12,6 +12,7 @@ export const reportProjectSelect = {
   industry: true,
   description: true,
   businessPurpose: true,
+  providerOrDeveloper: true,
   intendedUse: true,
   intendedUsers: true,
   affectedPersons: true,
@@ -120,6 +121,10 @@ export const reportProjectSelect = {
       },
     },
   },
+  documentationItems: {
+    select: { id: true, documentType: true, title: true },
+    orderBy: { id: 'asc' },
+  },
   auditEvents: {
     where: { OR: materialAssessmentAuditFilter },
     orderBy: { createdAt: 'desc' },
@@ -128,7 +133,7 @@ export const reportProjectSelect = {
   },
 } satisfies Prisma.ProjectSelect;
 
-type ReportProject = Prisma.ProjectGetPayload<{
+export type ReportProject = Prisma.ProjectGetPayload<{
   select: typeof reportProjectSelect;
 }>;
 
@@ -197,6 +202,12 @@ export function resolveDocumentRegulatoryContext(
     classificationId: classification?.id ?? null,
     assessmentVersion: assessment?.versionNumber ?? null,
     category: classification?.category ?? null,
+    inScope: typeof snapshot?.in_scope === 'boolean' ? snapshot.in_scope : null,
+    highRisk: recordedHighRisk(
+      classification?.category,
+      classification?.reviewStatus,
+      snapshot?.high_risk,
+    ),
     reviewStatus: classification?.reviewStatus ?? null,
     regulatoryContentVersion:
       classification?.regulatoryContentVersion ??
@@ -267,4 +278,45 @@ export function resolveDocumentRequirements(
           : null,
     };
   });
+}
+
+function recordedHighRisk(
+  category: string | undefined,
+  reviewStatus: string | undefined,
+  legacy: Prisma.JsonValue | undefined,
+) {
+  const normalized = category
+    ?.toLowerCase()
+    .replaceAll('-', '_')
+    .replaceAll(' ', '_');
+  if (normalized === 'high_risk') return true;
+  if (
+    [
+      'low_risk',
+      'minimal_risk',
+      'out_of_scope',
+      'not_applicable',
+      'prohibited',
+    ].includes(normalized ?? '')
+  )
+    return false;
+  return reviewStatus !== 'OVERRIDDEN' && typeof legacy === 'boolean'
+    ? legacy
+    : null;
+}
+
+export function reportProfile(project: ReportProject) {
+  return {
+    name: project.name,
+    company: project.company?.name ?? null,
+    providerOrDeveloper: project.providerOrDeveloper,
+    industry: project.industry,
+    description: project.description,
+    businessPurpose: project.businessPurpose,
+    intendedUse: project.intendedUse,
+    intendedUsers: project.intendedUsers,
+    affectedPersons: project.affectedPersons,
+    deploymentGeography: project.deploymentGeography,
+    lifecycleStage: project.lifecycleStage,
+  };
 }

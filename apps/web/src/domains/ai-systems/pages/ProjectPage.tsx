@@ -1,3 +1,4 @@
+import { DocumentReadinessPanel } from '../components/DocumentReadinessPanel';
 // AI systems domain route.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
@@ -2076,7 +2077,14 @@ export default function ProjectPage() {
                       })}
                     </div>
                   </div>
-                  {readinessQuery.data ? (
+                  {readinessQuery.data?.documents?.length ? (
+                    <DocumentReadinessPanel
+                      documents={readinessQuery.data.documents.filter(
+                        ({ documentType }) =>
+                          selectedDocumentTypes.includes(documentType),
+                      )}
+                    />
+                  ) : readinessQuery.data ? (
                     <div
                       className={`rounded-2xl border p-4 ${
                         readinessQuery.data.status === 'ready'
@@ -2247,7 +2255,9 @@ export default function ProjectPage() {
                             ) ? (
                               <button
                                 type="button"
-                                onClick={() => handleRegenerate(latest.id)}
+                                onClick={() =>
+                                  handleRegenerate(latest.id, latest.type)
+                                }
                                 disabled={generateMutation.isPending}
                                 className="rounded-md border border-slate-200 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
                               >

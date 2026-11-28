@@ -16,7 +16,6 @@ import { EvidenceExtractionService } from '../../src/domains/evidence/applicatio
 import type { LlmService } from '../../src/platform/ai/llm.service';
 import { DocumentsService } from '../../src/domains/evidence/application/documents/documents.service';
 import { GeneratorService } from '../../src/domains/reporting/application/report-generation/generator.service';
-import { ReadinessService } from '../../src/domains/reporting/application/readiness/readiness.service';
 import { ReportCompositionService } from '../../src/domains/reporting/application/report-generation/report-composition.service';
 import { MonetizationService } from '../../src/domains/subscriptions/application/monetization.service';
 import { LocalFileStorageService } from '../../src/platform/files/local-file-storage.service';
@@ -50,15 +49,6 @@ const pdf = {
     return bytes;
   },
 };
-const readiness = {
-  assess: jest.fn().mockReturnValue({
-    status: 'ready',
-    score: 100,
-    missingCriticalFields: [],
-    weakSections: [],
-    summary: 'Fixture readiness',
-  }),
-};
 let generation: GeneratorService;
 let documents: DocumentsService;
 let claims: DocumentClaimsService;
@@ -81,7 +71,6 @@ beforeAll(async () => {
     llm as never,
     pdf as never,
     new MonetizationService(prisma as never),
-    readiness as unknown as ReadinessService,
     new ReportCompositionService({
       renderHtml: (_title, markdown) => markdown,
     }),
@@ -195,6 +184,7 @@ it('preserves approved file bytes through concurrent downloads and regeneration'
       missingInformation: ['Signed performance tests'],
     }),
     expect.any(Function),
+    expect.any(Array),
   );
   await documents.submitReview(first.id, owner.id, company.id);
   const approved = await documents.approve(first.id, reviewer.id, company.id);
@@ -512,4 +502,52 @@ it('grounds a claim in an exact approved passage and records a human review', as
       note: 'Evidence expired',
     }),
   ]);
+});
+
+it('reuses a persisted canonical draft when rendering fails and inputs change', async () => {
+  const { project, owner, company } = await fixture();
+  const operation = 'retry-saved-draft';
+  const mock = jest
+    .spyOn(pdf, 'htmlToPdf')
+    .mockRejectedValueOnce(new Error('Fixture renderer stopped'));
+  try {
+    await expect(
+      generation.generate(project.id, owner.id, ['model_card'], operation, {
+        companyId: company.id,
+      }),
+    ).rejects.toThrow('Fixture renderer stopped');
+    const staged = await prisma.documentGenerationDraft.findUniqueOrThrow({
+      where: { operationKey: `${project.id}:${operation}:model_card` },
+    });
+    expect(staged.templateVersion).toBe('1.0.0');
+    expect(staged.markdown).toContain(
+      'Fictional draft for Fictional recruitment system',
+    );
+    expect(
+      await prisma.document.count({ where: { projectId: project.id } }),
+    ).toBe(0);
+    const calls = llm.generateDraft.mock.calls.length;
+    await prisma.section.updateMany({
+      where: { projectId: project.id },
+      data: { content: {} },
+    });
+    const [finished] = await generation.generate(
+      project.id,
+      owner.id,
+      ['model_card'],
+      operation,
+      { companyId: company.id },
+    );
+    expect(llm.generateDraft.mock.calls).toHaveLength(calls);
+    expect(finished.sourceSnapshotId).toBe(staged.sourceSnapshotId);
+    expect(finished.version).toBe(1);
+    await expect(
+      prisma.documentGenerationDraft.update({
+        where: { operationKey: staged.operationKey },
+        data: { markdown: 'Different fixture text' },
+      }),
+    ).rejects.toThrow('immutable');
+  } finally {
+    mock.mockRestore();
+  }
 });

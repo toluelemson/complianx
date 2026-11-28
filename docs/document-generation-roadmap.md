@@ -48,9 +48,9 @@ The source snapshot captures the inputs actually used by the generator. It conta
 | 2 | P0.7 Section-specific evidence retrieval | VERIFIED |
 | 2 | P0.8 Claim-level support and review | VERIFIED |
 | 2 | P0.9 Research-backed traceability | VERIFIED |
-| 3 | P1.1 Versioned Annex IV templates | NOT_STARTED |
-| 3 | P1.2 Document-specific readiness | NOT_STARTED |
-| 3 | P1.3 Canonical structured sections | NOT_STARTED |
+| 3 | P1.1 Versioned Annex IV templates | VERIFIED |
+| 3 | P1.2 Document-specific readiness | VERIFIED |
+| 3 | P1.3 Canonical structured sections | VERIFIED |
 | 4 | P1.4 Durable generation pipeline | NOT_STARTED |
 | 4 | P1.5 Section retries, progress, cancellation and usage | NOT_STARTED |
 | 4 | P1.6 Selective regeneration and comparison | NOT_STARTED |
@@ -104,3 +104,15 @@ The claim review endpoint records reviewer decisions alongside the immutable dra
 Apply the additive [evidence migration](../apps/api/prisma/migrations/20261128150000_document_evidence_grounding/migration.sql) alongside the updated API image. Use the Milestone 1 rollback procedure and retain the grounding tables to preserve saved drafts and review decisions.
 
 Verification passed with 202 API tests, 79 web tests and 19 PostgreSQL integration tests. The parser tests covered every format, including actual DOCX decompression and PDF page mapping. A disposable Alpine container verified the Poppler command against a synthetic PDF. PostgreSQL checks covered passage scoping, cross-company access, claim approval gates, and re-review after evidence expiry. Prisma validation and both explicit type checks passed. Lint completed with warnings.
+
+## Milestone 3 regulatory templates and structured drafts
+
+The Article 11 template identifies every Annex IV category and the subclauses within it. The template revision is pinned independently of the assessment's regulatory pack version. The plan records the classification and operator role that informed applicability. Where a system fact is conditional, the checklist records the condition and exposes any missing decision. Article 11 checks also capture the basis and Commission form reference for a recorded simplified route and any combined Section A product documentation. [Article 11](https://ai-act-service-desk.ec.europa.eu/en/ai-act/article-11) · [Annex IV](https://ai-act-service-desk.ec.europa.eu/en/ai-act/annex-4) · [Definitions](../apps/api/src/domains/reporting/application/report-generation/document-templates.ts)
+
+The generation readiness response returns a checklist for each supported document type. The workspace displays the selected checklists and their evidence coverage. The API evaluates the requested types at queue time and again at execution. Drafts remain available when basic facts exist and detailed checks require review. Sections can report gaps deterministically. Recorded exclusions have an explicit status.
+
+Generation captures the source snapshot with the full template definition and applicable checklist. Structured sections are persisted in an immutable staging record before PDF rendering. The record captures each stable section identifier, claims, references, missing information, generation and review states, model, prompt, timestamp, and source snapshot. A render retry on the same operation uses the saved draft even after project edits. The completed PDF version links to the same snapshot and structured content.
+
+Apply the additive [draft migration](../apps/api/prisma/migrations/20261128160000_document_template_drafts/migration.sql) with the updated API. Retain staged drafts when rolling back and preserve the source snapshots and immutable document records.
+
+Verification passed with 205 API tests, 79 web tests, 20 PostgreSQL integration tests, and 12 HTTP tests. The new tests cover the nine Annex IV categories and conditional subclauses, scope that still needs review, type-specific readiness, and reuse of a saved draft after a rendering error and project edit. Prisma validation, both TypeScript checks, and the build passed. Lint completed with warnings.

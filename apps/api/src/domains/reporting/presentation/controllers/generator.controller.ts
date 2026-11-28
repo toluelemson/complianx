@@ -98,6 +98,7 @@ export class GeneratorController {
       job.projectId,
       job.userId,
       job.companyId,
+      job.documentTypes,
     );
     if (readiness.status === 'insufficient') {
       throw new BadRequestException({
