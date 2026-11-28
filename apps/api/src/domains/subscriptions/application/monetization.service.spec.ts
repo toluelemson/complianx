@@ -116,7 +116,7 @@ describe('MonetizationService document reservations', () => {
     ).resolves.toEqual(expect.objectContaining({ status: 'ACTIVE' }));
   });
 
-  it('scopes operation-key retries to the current company and month', async () => {
+  it('scopes operation-key retries to the current company across month changes', async () => {
     prisma.documentQuotaReservation.findFirst.mockResolvedValue(null);
     await service.reserveDocumentsForProject('project-1', 1, 'shared-key');
     expect(prisma.documentQuotaReservation.findFirst).toHaveBeenCalledWith(
@@ -124,7 +124,6 @@ describe('MonetizationService document reservations', () => {
         where: expect.objectContaining({
           operationKey: 'shared-key',
           companyId: 'company-1',
-          month: expect.any(String),
         }),
       }),
     );

@@ -33,6 +33,7 @@ describe('production environment validation', () => {
       RATE_LIMIT_REQUESTS: 300,
       TRUST_PROXY_HOPS: 1,
       SWAGGER_ENABLED: false,
+      AIKI_REPORT_GENERATION_VERSION: '1.0.0',
       SMTP_PORT: 587,
     });
   });
@@ -85,6 +86,17 @@ describe('production environment validation', () => {
         [key]: value,
       }),
     ).toThrow(message);
+  });
+
+  it('requires an explicit supported version to activate V2 routing', () => {
+    expect(
+      validateEnvironment({ AIKI_REPORT_GENERATION_VERSION: ' 2.0.0 ' }),
+    ).toMatchObject({
+      AIKI_REPORT_GENERATION_VERSION: '2.0.0',
+    });
+    expect(() =>
+      validateEnvironment({ AIKI_REPORT_GENERATION_VERSION: 'latest' }),
+    ).toThrow('AIKI_REPORT_GENERATION_VERSION must be 1.0.0 or 2.0.0');
   });
 
   it('allows Stripe settings to be absent when monetization is disabled', () => {

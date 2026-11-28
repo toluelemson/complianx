@@ -8,7 +8,8 @@
     "start": "node dist/index.js",
     "start:dev": "tsx watch src/index.ts",
     "aiki:migrate": "aiki-server migrate apply",
-    "test": "echo 'No worker tests yet'",
+    "test": "node --import tsx --test src/*.test.ts",
+    "test:postgres": "node --import tsx --test --test-force-exit test/aiki.postgres.ts",
     "lint": "tsc -p tsconfig.json --noEmit",
     "format": "prettier --write \"src/**/*.ts\""
   },
@@ -18,6 +19,7 @@
     "@aikirun/server": "^0.45.1",
     "@aikirun/worker": "^0.45.1",
     "@aikirun/workflow": "^0.45.1",
+    "@complianx/contracts": "workspace:*",
     "postgres": "^3.4.9",
     "srvx": "^1.0.6"
   },

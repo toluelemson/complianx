@@ -79,7 +79,7 @@ export class AikiReportGenerationController {
   }
 }
 
-function tokensMatch(received: string, configured: string) {
+export function tokensMatch(received: string, configured: string) {
   const receivedBytes = Buffer.from(received);
   const configuredBytes = Buffer.from(configured);
   return (

@@ -140,7 +140,9 @@ export class GeneratorController {
     ).companyId;
   }
 
-  private async enqueue(job: ReportGenerationJob) {
+  private async enqueue(
+    job: ReportGenerationJob & { replacementText?: string },
+  ) {
     return this.runs.enqueue(job, async () => {
       if (job.replacementText) return;
       const readiness = await this.generatorService.getReadiness(

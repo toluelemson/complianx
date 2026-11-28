@@ -227,13 +227,34 @@ export type DocumentItem = {
 
 export type DocumentGenerationRun = {
   id: string;
+  runId: string | null;
+  workflowVersion: '1.0.0' | '2.0.0';
   operationId: string;
   documentTypes: string[];
   sectionId: string | null;
   attempt: number;
   state: 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
-  phase: 'QUEUED' | 'PREPARING' | 'GENERATING' | 'RENDERING' | 'PUBLISHING';
+  phase:
+    | 'QUEUED'
+    | 'PREPARING'
+    | 'SNAPSHOTTING'
+    | 'RESOLVING_OBLIGATIONS'
+    | 'GENERATING'
+    | 'VALIDATING'
+    | 'ASSEMBLING'
+    | 'RENDERING'
+    | 'FINALIZING'
+    | 'PUBLISHING';
+  sections: Array<{
+    documentType: string;
+    sectionId: string;
+    state: 'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED';
+  }>;
   completedSections: number;
+  failedSections: number;
+  runningSections: number;
+  pendingSections: number;
+  progress: number;
   totalSections: number;
   completedDocuments: number;
   failureCode: string | null;

@@ -88,6 +88,34 @@ export class DocumentFormatsService {
     return completed;
   }
 
+  async filesMatch(files: RenderedDocumentFile[]) {
+    for (const file of files) {
+      if (!this.storage.exists(BUCKET, file.storageKey)) return false;
+      const hash = createHash('sha256');
+      let size = 0;
+      try {
+        for await (const chunk of this.storage.createReadStream(
+          BUCKET,
+          file.storageKey,
+        )) {
+          const bytes = chunk as Buffer;
+          size += bytes.length;
+          if (size > file.byteSize) return false;
+          hash.update(bytes);
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return false;
+        throw error;
+      }
+      if (size !== file.byteSize || hash.digest('hex') !== file.checksum)
+        return false;
+    }
+    return (
+      files.some(({ format }) => format === 'pdf') &&
+      files.some(({ format }) => format === 'docx')
+    );
+  }
+
   async discard(keys: string[]) {
     await Promise.all(
       keys.map((key) =>

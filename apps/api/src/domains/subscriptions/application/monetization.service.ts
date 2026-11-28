@@ -116,13 +116,16 @@ export class MonetizationService {
     }
   }
 
-  async getCompanyForProject(projectId: string) {
-    const proj = await this.prisma.project.findUnique({
+  async getCompanyForProject(
+    projectId: string,
+    client: Prisma.TransactionClient = this.prisma,
+  ) {
+    const proj = await client.project.findUnique({
       where: { id: projectId },
     });
     if (!proj) throw new BadRequestException('Project not found');
     if (!proj.companyId) return { id: null, plan: 'FREE' };
-    const company = await this.prisma.company.findUnique({
+    const company = await client.company.findUnique({
       where: { id: proj.companyId },
     });
     return { id: company?.id || null, plan: company?.plan || 'FREE' };
@@ -220,14 +223,18 @@ export class MonetizationService {
     projectId: string,
     amount = 1,
     operationKey?: string,
+    client?: Prisma.TransactionClient,
   ): Promise<DocumentQuotaReservation> {
     if (!this.isEnabled() || amount <= 0) return null;
-    const { id: companyId, plan } = await this.getCompanyForProject(projectId);
+    const { id: companyId, plan } = await this.getCompanyForProject(
+      projectId,
+      client,
+    );
     if (!companyId) return null;
     const limit = this.getLimits(plan).docs;
     if (limit >= Number.MAX_SAFE_INTEGER) return null;
     const month = this.currentMonth();
-    return this.prisma.$transaction(async (tx) => {
+    const reserve = async (tx: Prisma.TransactionClient) => {
       await tx.companyUsage.createMany({
         data: [{ companyId, month, docsGenerated: 0 }],
         skipDuplicates: true,
@@ -248,7 +255,7 @@ export class MonetizationService {
       const active = reserved._sum.amount ?? 0;
       if (operationKey) {
         const existing = await tx.documentQuotaReservation.findFirst({
-          where: { operationKey, companyId, month },
+          where: { operationKey, companyId },
         });
         if (
           existing?.status === 'COMMITTED' ||
@@ -269,6 +276,7 @@ export class MonetizationService {
             where: { id: existing.id },
             data: {
               status: 'ACTIVE',
+              month,
               expiresAt: new Date(Date.now() + 15 * 60 * 1000),
               releasedAt: null,
               committedAt: null,
@@ -294,7 +302,8 @@ export class MonetizationService {
         },
       });
       return reservation;
-    });
+    };
+    return client ? reserve(client) : this.prisma.$transaction(reserve);
   }
 
   async commitDocumentReservation(

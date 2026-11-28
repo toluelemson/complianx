@@ -54,6 +54,7 @@ describe('ReportGenerationQueueService', () => {
       new URL('/jobs/report-generation', workerUrl),
       {
         method: 'POST',
+        redirect: 'error',
         headers: {
           authorization: `Bearer ${serviceToken}`,
           'content-type': 'application/json',
@@ -62,5 +63,64 @@ describe('ReportGenerationQueueService', () => {
         signal: expect.any(AbortSignal),
       },
     );
+  });
+
+  it('requires an operation-scoped V2 receipt and treats malformed replies as ambiguous', async () => {
+    const queue = new ReportGenerationQueueService(
+      new ConfigService({
+        AIKI_WORKER_URL: workerUrl,
+        AIKI_SERVICE_TOKEN: serviceToken,
+        AIKI_REPORT_GENERATION_VERSION: '2.0.0',
+      }),
+    );
+    expect(queue.workflowVersion).toBe('2.0.0');
+    const v2 = {
+      ...job,
+      generationId: 'generation-1',
+      attempt: 1,
+      workflowVersion: '2.0.0' as const,
+    };
+    await expect(queue.enqueue(v2)).rejects.toMatchObject({ rejected: false });
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        ...accepted,
+        operationId: 'unrelated-operation',
+        workflowVersion: '2.0.0',
+      }),
+    );
+    await expect(queue.enqueue(v2)).rejects.toMatchObject({ rejected: false });
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ ...accepted, workflowVersion: '2.0.0' }, { status: 202 }),
+    );
+    await expect(queue.enqueue(v2)).resolves.toEqual({
+      ...accepted,
+      workflowVersion: '2.0.0',
+    });
+  });
+
+  it('requires a scoped worker response before declaring a run missing', async () => {
+    const queue = new ReportGenerationQueueService(
+      new ConfigService({
+        AIKI_WORKER_URL: workerUrl,
+        AIKI_SERVICE_TOKEN: serviceToken,
+      }),
+    );
+    const reference = {
+      projectId: job.projectId,
+      operationId: job.operationId,
+      generationId: 'generation-1',
+      attempt: 1,
+    };
+    fetchMock.mockResolvedValueOnce(new Response('Not Found', { status: 404 }));
+    await expect(queue.status(reference)).rejects.toMatchObject({
+      rejected: false,
+    });
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ code: 'RUN_NOT_FOUND' }, { status: 404 }),
+    );
+    await expect(queue.status(reference)).resolves.toBeNull();
+    const status = { ...accepted, state: 'active', workflowVersion: '2.0.0' };
+    fetchMock.mockResolvedValueOnce(Response.json(status));
+    await expect(queue.status(reference)).resolves.toEqual(status);
   });
 });

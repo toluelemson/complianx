@@ -106,6 +106,16 @@ export class LlmConfigurationError extends Error {
   }
 }
 
+export class LlmProviderUnavailableError extends Error {
+  constructor(
+    readonly rateLimited: boolean,
+    readonly retryAfter?: string,
+  ) {
+    super('The document model provider was unavailable. Retry generation.');
+    this.name = 'LlmProviderUnavailableError';
+  }
+}
+
 @Injectable()
 export class LlmService {
   private readonly client: AxiosInstance | null;
@@ -199,7 +209,7 @@ export class LlmService {
           .map(async (descriptor) => {
             const saved = await control?.load(descriptor.id);
             if (saved) return saved;
-            const section = await this.buildSection(
+            const section = await this.generateDraftSection(
               mode,
               descriptor,
               focus,
@@ -216,11 +226,12 @@ export class LlmService {
     return { markdown: this.renderDraft(mode, regulatory, sections), sections };
   }
 
-  private async buildSection(
+  async generateDraftSection(
     mode: DocumentMode,
     { id, title, checklist, skip }: DraftSectionDescriptor,
     focus: (title: string) => DocumentSectionContext,
-    control?: DraftGenerationControl,
+    control?: Pick<DraftGenerationControl, 'checkActive' | 'recordUsage'>,
+    maxProviderAttempts = 2,
   ): Promise<DocumentDraftSection> {
     const missingInformation =
       checklist?.checks.flatMap(({ status, label }) =>
@@ -258,6 +269,7 @@ export class LlmService {
       title,
       context,
       control,
+      maxProviderAttempts,
     );
     return {
       ...base,
@@ -300,7 +312,10 @@ export class LlmService {
     sectionId: string,
     title: string,
     context: DocumentSectionContext,
-    control?: DraftGenerationControl,
+    control:
+      | Pick<DraftGenerationControl, 'checkActive' | 'recordUsage'>
+      | undefined,
+    maxProviderAttempts: number,
   ) {
     const schema =
       title === 'System overview'
@@ -320,7 +335,7 @@ export class LlmService {
       'missingInformation is an array of objects with description. Use empty arrays when information is unavailable. Keep claims concise and grounded.',
     ].join(' ');
     const prompt = `Document type: ${mode}. Section: ${title}. Application data: ${JSON.stringify(context)}`;
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < maxProviderAttempts; attempt++) {
       await control?.checkActive();
       let response: Awaited<ReturnType<LlmService['requestText']>>;
       try {
@@ -345,15 +360,23 @@ export class LlmService {
             ['ECONNABORTED', 'ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN'].includes(
               error.code ?? '',
             ));
-        if (transient && attempt === 0) {
+        if (transient && attempt + 1 < maxProviderAttempts) {
           await new Promise((resolve) => setTimeout(resolve, 750));
           continue;
         }
         this.logger.warn(
           `Document model request failed for ${mode} (status: ${status ?? 'unknown'})`,
         );
-        throw new Error(
-          'The document model provider was unavailable. Retry generation.',
+        if (!transient && status !== undefined && status < 500)
+          throw new LlmConfigurationError();
+        const retryAfter = axios.isAxiosError(error)
+          ? error.response?.headers?.['retry-after']
+          : undefined;
+        throw new LlmProviderUnavailableError(
+          status === 429,
+          typeof retryAfter === 'string' && retryAfter.length <= 64
+            ? retryAfter
+            : undefined,
         );
       }
       await control?.recordUsage(sectionId, response.usage);
@@ -366,7 +389,10 @@ export class LlmService {
           context.evidence,
         );
       } catch (error) {
-        if (!(error instanceof LlmDocumentOutputError) || attempt === 1)
+        if (
+          !(error instanceof LlmDocumentOutputError) ||
+          attempt + 1 >= maxProviderAttempts
+        )
           throw error;
         this.logger.warn(
           `Invalid model output for ${title}; attempting one correction`,
