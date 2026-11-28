@@ -179,6 +179,7 @@ model Document {
   obligationEvidence       ObligationEvidence[]
   content                  DocumentContent?
   claimReviews             DocumentClaimReview[]
+  files                    DocumentFile[]
 
   @@unique([projectId, type, version])
   @@index([sourceSnapshotId])
@@ -224,6 +225,7 @@ model DocumentGenerationRun {
   documentTypes      String[]
   regeneratedFromId  String?
   sectionId          String?
+  replacementText    String?
   totalSections      Int
   attempt            Int                     @default(1)
   workerRunId        String?
@@ -276,11 +278,23 @@ model DocumentGenerationDraft {
   @@index([sourceSnapshotId])
 }
 
+model DocumentFile {
+  documentId String
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  format     String
+  storageKey String @unique
+  checksum   String
+  byteSize   Int
+
+  @@id([documentId, format])
+}
+
 model DocumentContent {
   documentId String   @id
   document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
   sections   Json
   evidence   Json
+  markdown   String?
 }
 
 model DocumentClaimReview {

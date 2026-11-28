@@ -1,19 +1,31 @@
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   Inject,
   Injectable,
   NotFoundException,
+  PayloadTooLargeException,
   StreamableFile,
 } from '@nestjs/common';
-import type { DocumentItem } from '@complianx/contracts/ai-systems';
+import type {
+  DocumentFileFormat,
+  DocumentItem,
+} from '@complianx/contracts/ai-systems';
 import { basename } from 'node:path';
-import { createHash } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../../platform/database/prisma.service';
 import { ProjectsService } from '../../../ai-systems/application/projects/projects.service';
 import * as archiver from 'archiver';
 import { PassThrough } from 'stream';
+import {
+  archiveDocumentInclude,
+  documentMimeTypes,
+  documentVersionManifest,
+  readVersionFile,
+  storedDocumentFiles,
+  supportedDocumentFormats,
+} from './document-archive';
 import { assertMaterialClaimsReviewed } from './document-claims.service';
 import { AuditService } from '../../../audit/application/audit.service';
 import {
@@ -47,6 +59,7 @@ export class DocumentsService {
       .findMany({
         where: { projectId },
         orderBy: { createdAt: 'desc' },
+        include: { files: { select: { format: true } } },
       })
       .then((documents) =>
         documents.map((document) => ({
@@ -54,6 +67,7 @@ export class DocumentsService {
           type: document.type,
           url: document.url,
           version: document.version,
+          formats: supportedDocumentFormats(document.files),
           frameworkKey: document.frameworkKey,
           regulatoryContentVersion: document.regulatoryContentVersion,
           approvalState: document.approvalState,
@@ -96,7 +110,10 @@ export class DocumentsService {
     companyId: string,
     action: 'APPROVED' | 'IN_REVIEW' | 'REJECTED' | 'ARCHIVED',
   ) {
-    const document = await this.prisma.document.findUnique({ where: { id } });
+    const document = await this.prisma.document.findUnique({
+      where: { id },
+      include: { files: true },
+    });
     if (!document) throw new NotFoundException('Document not found');
     if (action === 'IN_REVIEW' || action === 'ARCHIVED') {
       await this.projectsService.assertOwnership(
@@ -127,20 +144,9 @@ export class DocumentsService {
     }
 
     if (action === 'APPROVED' && document.lifecycleStatus === 'CURRENT') {
-      this.requireStoredFile(document.url);
-      if (document.fileChecksum) {
-        const hash = createHash('sha256');
-        for await (const chunk of this.storage.createReadStream(
-          this.storageBucket,
-          document.url,
-        )) {
-          hash.update(chunk as Buffer);
-        }
-        if (hash.digest('hex') !== document.fileChecksum) {
-          throw new ConflictException(
-            'Stored document checksum does not match this version',
-          );
-        }
+      for (const file of storedDocumentFiles(document)) {
+        const bytes = await readVersionFile(this.storage, file);
+        if (!Buffer.isBuffer(bytes)) bytes.destroy();
       }
     }
     return this.prisma.$transaction(async (tx) => {
@@ -206,27 +212,38 @@ export class DocumentsService {
     });
   }
 
-  async getDocumentForDownload(id: string, userId: string, companyId: string) {
+  async getDocumentForDownload(
+    id: string,
+    userId: string,
+    companyId: string,
+    format: string = 'pdf',
+  ) {
+    if (!Object.hasOwn(documentMimeTypes, format))
+      throw new BadRequestException('Choose PDF or DOCX.');
     const doc = await this.prisma.document.findUnique({
       where: { id },
+      include: { files: true },
     });
-    if (!doc) {
-      throw new NotFoundException('Document not found');
-    }
+    if (!doc) throw new NotFoundException('Document not found');
     await this.projectsService.assertAccess(doc.projectId, userId, companyId, {
       allowOwner: true,
       allowReviewer: true,
       allowApprover: true,
       allowCompanyMember: true,
     });
-    this.requireStoredFile(doc.url);
-    return new StreamableFile(
-      this.storage.createReadStream(this.storageBucket, doc.url),
-      {
-        disposition: `attachment; filename="${doc.type.replace(/[^A-Za-z0-9_-]/g, '_')}-v${doc.version}.pdf"`,
-        type: 'application/pdf',
-      },
+    const file = storedDocumentFiles(doc).find(
+      (item) => item.format === format,
     );
+    if (!file)
+      throw new NotFoundException('This document version has no DOCX export.');
+    const bytes = await readVersionFile(this.storage, file);
+    const fileOptions = {
+      disposition: `attachment; filename="${doc.type.replace(/[^A-Za-z0-9_-]/g, '_')}-v${doc.version}.${format}"`,
+      type: documentMimeTypes[format as DocumentFileFormat],
+    };
+    return Buffer.isBuffer(bytes)
+      ? new StreamableFile(bytes, fileOptions)
+      : new StreamableFile(bytes, fileOptions);
   }
 
   async zipDocuments(projectId: string, userId: string, companyId: string) {
@@ -238,6 +255,7 @@ export class DocumentsService {
     const docs = await this.prisma.document.findMany({
       where: { projectId },
       orderBy: { createdAt: 'asc' },
+      include: archiveDocumentInclude,
     });
     const project = await this.prisma.project.findUnique({
       where: { id: projectId },
@@ -315,7 +333,43 @@ export class DocumentsService {
       },
     });
     if (!project) throw new NotFoundException('Project not found');
-    for (const doc of docs) this.requireStoredFile(doc.url);
+    const versions = await documentVersionManifest(
+      this.prisma,
+      projectId,
+      companyId,
+      docs,
+    );
+    const files = docs.flatMap((doc) =>
+      storedDocumentFiles(doc).map((file) => {
+        if (
+          !file.storageKey ||
+          basename(file.storageKey) !== file.storageKey ||
+          !/^[a-z0-9]+$/.test(file.format) ||
+          !this.storage.exists(this.storageBucket, file.storageKey)
+        ) {
+          throw new NotFoundException('File missing from storage');
+        }
+        return {
+          ...file,
+          documentId: doc.id,
+          path: `${doc.type.replace(/[^A-Za-z0-9_-]/g, '_')}-${doc.id}.${file.format}`,
+        };
+      }),
+    );
+    const verified = new Map<string, Buffer>();
+    let verificationBytes = 0;
+    for (const file of files) {
+      if (!file.checksum) continue;
+      const bytes = await readVersionFile(this.storage, file);
+      if (!Buffer.isBuffer(bytes))
+        throw new ConflictException('Could not verify this file version.');
+      verificationBytes += bytes.length;
+      if (verificationBytes > 100 * 1024 * 1024)
+        throw new PayloadTooLargeException(
+          'The document archive exceeds 100 MiB.',
+        );
+      verified.set(file.path, bytes);
+    }
     const archiveStream = archiver('zip', { zlib: { level: 9 } });
     const passThrough = new PassThrough();
     archiveStream.pipe(passThrough);
@@ -323,7 +377,7 @@ export class DocumentsService {
     archiveStream.append(
       JSON.stringify(
         {
-          schemaVersion: '1.0',
+          schemaVersion: '1.1',
           generatedAt: new Date().toISOString(),
           project: {
             id: project.id,
@@ -331,14 +385,16 @@ export class DocumentsService {
             workflowStatus: project.workflowStatus,
             dueDate: project.dueDate,
           },
-          documents: docs.map((doc) => ({
-            id: doc.id,
-            type: doc.type,
-            version: doc.version,
-            approvalState: doc.approvalState,
-            lifecycleStatus: doc.lifecycleStatus,
-            provenanceStatus: doc.provenanceStatus,
-            createdAt: doc.createdAt,
+          documents: versions.map((doc) => ({
+            ...doc,
+            files: files
+              .filter(({ documentId }) => documentId === doc.id)
+              .map(({ format, path, checksum, byteSize }) => ({
+                format,
+                path,
+                checksum,
+                byteSize,
+              })),
           })),
           requirements: project.obligations.map((item) => ({
             id: item.id,
@@ -382,10 +438,14 @@ export class DocumentsService {
       { name: 'manifest.json' },
     );
 
-    for (const doc of docs) {
-      archiveStream.file(this.storage.resolve(this.storageBucket, doc.url), {
-        name: `${doc.type.replace(/[^A-Za-z0-9_-]/g, '_')}-${doc.id}.pdf`,
-      });
+    for (const file of files) {
+      const bytes = verified.get(file.path);
+      if (bytes) archiveStream.append(bytes, { name: file.path });
+      else
+        archiveStream.file(
+          this.storage.resolve(this.storageBucket, file.storageKey),
+          { name: file.path },
+        );
     }
 
     archiveStream.on('error', (error) => passThrough.destroy(error));
@@ -397,15 +457,5 @@ export class DocumentsService {
       disposition: `attachment; filename="project-${projectId}-documents.zip"`,
       type: 'application/zip',
     });
-  }
-
-  private requireStoredFile(fileName: string) {
-    if (
-      !fileName ||
-      basename(fileName) !== fileName ||
-      !this.storage.exists(this.storageBucket, fileName)
-    ) {
-      throw new NotFoundException('File missing from storage');
-    }
   }
 }

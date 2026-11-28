@@ -7,6 +7,7 @@ import {
 import type { DocumentDraftSection } from '@complianx/contracts/ai-systems';
 import { PrismaClient } from '@prisma/client';
 import { createHash, randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,6 +22,7 @@ import type {
 import { DocumentsService } from '../../src/domains/evidence/application/documents/documents.service';
 import { DocumentGenerationRunsService } from '../../src/domains/reporting/application/report-generation/document-generation-runs.service';
 import type { ReportGenerationJob } from '../../src/domains/reporting/application/report-generation/report-generation-queue.service';
+import { DocumentFormatsService } from '../../src/domains/reporting/application/report-generation/document-formats.service';
 import { GeneratorService } from '../../src/domains/reporting/application/report-generation/generator.service';
 import { ReportCompositionService } from '../../src/domains/reporting/application/report-generation/report-composition.service';
 import { MonetizationService } from '../../src/domains/subscriptions/application/monetization.service';
@@ -72,16 +74,16 @@ beforeAll(async () => {
   storage = new LocalFileStorageService();
   documents = new DocumentsService(prisma as never, projects, storage, audit);
   claims = new DocumentClaimsService(prisma as never, projects, audit);
+  const composition = new ReportCompositionService({
+    renderHtml: (_title, markdown) => markdown,
+  });
   generation = new GeneratorService(
     prisma as never,
     projects,
     llm as never,
-    pdf as never,
+    new DocumentFormatsService(pdf as never, composition, storage),
     new MonetizationService(prisma as never),
-    new ReportCompositionService({
-      renderHtml: (_title, markdown) => markdown,
-    }),
-    storage,
+    composition,
     audit,
     new EvidenceExtractionService(prisma as never, storage),
   );
@@ -203,6 +205,43 @@ it('preserves approved file bytes through concurrent downloads and regeneration'
     first.fileChecksum,
   );
 
+  const word = await read(
+    await documents.getDocumentForDownload(
+      first.id,
+      owner.id,
+      company.id,
+      'docx',
+    ),
+  );
+  const wordRecord = await prisma.documentFile.findUniqueOrThrow({
+    where: { documentId_format: { documentId: first.id, format: 'docx' } },
+  });
+  expect(createHash('sha256').update(word).digest('hex')).toBe(
+    wordRecord.checksum,
+  );
+  const wordMarkup = execFileSync(
+    'unzip',
+    [
+      '-p',
+      storage.resolve('documents', wordRecord.storageKey),
+      'word/document.xml',
+    ],
+    { encoding: 'utf8' },
+  );
+  expect(wordMarkup).toContain('EU AI Act Documentation Package');
+  expect(wordMarkup).toContain('Approval status at generation');
+  expect(wordMarkup).toContain('Revision history');
+  expect(wordMarkup).toContain('Fictional recruitment system');
+  expect(wordMarkup).toContain('<w:tblHeader');
+  await expect(
+    documents.getDocumentForDownload(
+      first.id,
+      outsider.id,
+      otherCompany.id,
+      'docx',
+    ),
+  ).rejects.toThrow();
+
   await prisma.project.update({
     where: { id: project.id },
     data: { name: 'New project information' },
@@ -232,6 +271,16 @@ it('preserves approved file bytes through concurrent downloads and regeneration'
     docsGenerated: 2,
   });
 
+  expect(
+    await read(
+      await documents.getDocumentForDownload(
+        first.id,
+        owner.id,
+        company.id,
+        'docx',
+      ),
+    ),
+  ).toEqual(word);
   const parallelDownloads = await Promise.all(
     [owner.id, reviewer.id, owner.id].map(async (actorId) =>
       read(
@@ -580,6 +629,7 @@ function runFixture() {
           companyId: run.companyId ?? undefined,
           regeneratedFromId: run.regeneratedFromId ?? undefined,
           sectionId: run.sectionId ?? undefined,
+          replacementText: run.replacementText ?? undefined,
         },
       ),
     );
@@ -602,7 +652,8 @@ function fixtureSection(
 }
 
 it('resumes a failed operation with its original inputs, preserves unaffected sections, and compares versions', async () => {
-  const { project, owner, company, outsider, otherCompany } = await fixture();
+  const { project, owner, company, reviewer, outsider, otherCompany } =
+    await fixture();
   const { runs, jobs, execute } = runFixture();
   const request = {
     projectId: project.id,
@@ -746,12 +797,49 @@ it('resumes a failed operation with its original inputs, preserves unaffected se
   await expect(
     claims.compare(versionId, baseId, outsider.id, otherCompany.id),
   ).rejects.toThrow();
+  await documents.submitReview(versionId, owner.id, company.id);
+  await documents.approve(versionId, reviewer.id, company.id);
+  const editedText = 'A reviewer confirmed the fictional monitoring note.';
+  await runs.enqueue({
+    ...request,
+    operationId: 'manual-edit',
+    sectionId,
+    regeneratedFromId: versionId,
+    replacementText: editedText,
+  });
+  expect(jobs[3]).not.toHaveProperty('replacementText');
+  const modelCallsBeforeEdit = llm.generateDraft.mock.calls.length;
+  const {
+    documentIds: [editedId],
+  } = await execute(jobs[3]);
+  expect(llm.generateDraft.mock.calls.length).toBe(modelCallsBeforeEdit);
+  const edited = await claims.traceability(editedId, owner.id, company.id);
+  expect(edited.sections.slice(1)).toEqual(current.sections.slice(1));
+  expect(edited.sections[0]).toMatchObject({
+    editedById: owner.id,
+    generationStatus: 'EDITED',
+    claims: [
+      {
+        text: editedText,
+        claimType: 'CUSTOMER_ASSERTION',
+        supportStatus: 'UNSUPPORTED',
+        evidenceReferences: [],
+      },
+    ],
+  });
+  const [{ approvalState: editedState }, { approvalState: previousState }] =
+    await Promise.all(
+      [editedId, versionId].map((id) =>
+        prisma.document.findUniqueOrThrow({ where: { id } }),
+      ),
+    );
+  expect([editedState, previousState]).toEqual(['DRAFT', 'APPROVED']);
   expect(
     await prisma.document.count({ where: { projectId: project.id } }),
-  ).toBe(2);
+  ).toBe(3);
   expect(
     await prisma.companyUsage.findFirst({ where: { companyId: company.id } }),
-  ).toMatchObject({ docsGenerated: 2 });
+  ).toMatchObject({ docsGenerated: 3 });
 });
 
 it('cancels active publication and releases its quota reservation', async () => {
@@ -789,4 +877,113 @@ it('cancels active publication and releases its quota reservation', async () => 
       where: { companyId: company.id },
     }),
   ).toMatchObject({ status: 'RELEASED' });
+});
+
+it('keeps contradictory passages visible when a reviewer requests corrections', async () => {
+  const { project, owner, reviewer, company } = await fixture();
+  const section = await prisma.section.create({
+    data: {
+      name: 'human_oversight',
+      projectId: project.id,
+      content: { roles: 'Operations reviewer' },
+    },
+  });
+  const records = [
+    [
+      'operator-guide.txt',
+      'Oversight policy grants reviewers the ability to override the response.',
+    ],
+    [
+      'test-record.txt',
+      'The latest oversight test found that reviewers could not override the response.',
+    ],
+  ] as const;
+  for (const [index, [originalName, text]] of records.entries()) {
+    const bytes = Buffer.from(text);
+    const storedName = `${randomUUID()}.txt`;
+    await storage.write('artifacts', storedName, bytes);
+    await prisma.sectionArtifact.create({
+      data: {
+        projectId: project.id,
+        sectionId: section.id,
+        uploadedById: owner.id,
+        originalName,
+        storedName,
+        mimeType: 'text/plain',
+        size: bytes.length,
+        version: index + 1,
+        citationKey: randomUUID(),
+        checksum: createHash('sha256').update(bytes).digest('hex'),
+        status: 'APPROVED',
+        reviewedAt: new Date(),
+        reviewedById: reviewer.id,
+        source: 'Synthetic QA',
+      },
+    });
+  }
+  llm.generateDraft.mockImplementationOnce(
+    async (...[, , focus]: Parameters<LlmService['generateDraft']>) => {
+      const context = focus('Human oversight');
+      expect(context.evidence).toHaveLength(2);
+      return {
+        markdown: 'Oversight verification requires review.',
+        sections: [
+          {
+            id: 'oversight',
+            title: 'Human oversight',
+            missingInformation: [],
+            regulatoryReferences: [],
+            claims: [
+              {
+                id: 'oversight:1',
+                text: 'Reviewers can override a response.',
+                claimType: 'CUSTOMER_ASSERTION',
+                supportStatus: 'UNSUPPORTED',
+                requirementIds: [],
+                evidenceReferences: context.evidence.map(
+                  ({ artifactId, citationKey, version, passageId }) => ({
+                    artifactId,
+                    citationKey,
+                    version,
+                    passageId,
+                  }),
+                ),
+              },
+            ],
+          },
+        ],
+      };
+    },
+  );
+  const [document] = await generation.generate(
+    project.id,
+    owner.id,
+    ['model_card'],
+    'contradictory-evidence',
+    { companyId: company.id },
+  );
+  await documents.submitReview(document.id, owner.id, company.id);
+  await expect(
+    documents.approve(document.id, reviewer.id, company.id),
+  ).rejects.toMatchObject({
+    response: expect.objectContaining({ code: 'CLAIMS_REVIEW_REQUIRED' }),
+  });
+  await claims.review(
+    document.id,
+    'oversight:1',
+    reviewer.id,
+    company.id,
+    'UNSUPPORTED',
+    'The operations test contradicts the guide. Reconcile the sources.',
+  );
+  await expect(
+    documents.reject(document.id, reviewer.id, company.id),
+  ).resolves.toMatchObject({ approvalState: 'REJECTED' });
+  const trace = await claims.traceability(document.id, owner.id, company.id);
+  expect(trace.decisions).toMatchObject([
+    { claimId: 'oversight:1', decision: 'UNSUPPORTED' },
+  ]);
+  expect(trace.evidence.map(({ text }) => text).sort()).toEqual(
+    records.map(([, text]) => text).sort(),
+  );
 });

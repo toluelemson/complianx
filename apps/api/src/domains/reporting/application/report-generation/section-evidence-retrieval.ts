@@ -58,6 +58,10 @@ export function evidencePassageIndex(
       checksum,
       reviewStatus,
       extractedAt,
+      source,
+      uploadedAt,
+      reviewedAt,
+      provenanceNote,
     }) =>
       passages.map(({ id, location, text }) => ({
         artifactId,
@@ -67,6 +71,10 @@ export function evidencePassageIndex(
         checksum,
         reviewStatus,
         extractedAt,
+        ...(source !== undefined && { source }),
+        ...(uploadedAt !== undefined && { uploadedAt }),
+        ...(reviewedAt !== undefined && { reviewedAt }),
+        ...(provenanceNote !== undefined && { provenanceNote }),
         passageId: id,
         location,
         text,

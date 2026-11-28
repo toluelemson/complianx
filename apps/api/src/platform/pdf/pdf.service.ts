@@ -8,7 +8,11 @@ const MAX_HTML_BYTES = 2 * 1024 * 1024;
 
 @Injectable()
 export class PdfService {
-  async htmlToPdf(html: string, filePath: string) {
+  async htmlToPdf(
+    html: string,
+    filePath: string,
+    options?: { pageNumbers?: boolean },
+  ) {
     if (Buffer.byteLength(html) > MAX_HTML_BYTES)
       throw new PayloadTooLargeException(
         'The document is too large to render.',
@@ -39,6 +43,11 @@ export class PdfService {
       });
       const buffer = await page.pdf({
         format: 'A4',
+        printBackground: true,
+        displayHeaderFooter: options?.pageNumbers ?? false,
+        headerTemplate: '<span></span>',
+        footerTemplate:
+          '<div style="width:100%;text-align:right;margin-right:48px;color:#475569;font:12px sans-serif">Page <span class="pageNumber"></span> of <span class="totalPages"></span></div>',
         timeout: RENDER_TIMEOUT_MS,
         margin: {
           top: '1in',

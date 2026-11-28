@@ -274,6 +274,12 @@ export default function CompliancePackagePage() {
                   <span className="text-xs text-slate-400">
                     {new Date(document.createdAt).toLocaleDateString()}
                   </span>
+                  <Link
+                    to={`/documents?version=${document.id}`}
+                    className="text-sm text-slate-700 underline"
+                  >
+                    Inspect version
+                  </Link>
                   {(document.lifecycleStatus ?? 'CURRENT') === 'CURRENT' &&
                   (document.approvalState ?? 'DRAFT') === 'DRAFT' &&
                   projectQuery.data?.viewerRole === 'OWNER' ? (

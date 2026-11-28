@@ -1,3 +1,4 @@
+import { DocumentReviewPanel } from '../components/DocumentReviewPanel';
 import { DocumentGenerationProgress } from '../components/DocumentGenerationProgress';
 import { DocumentReadinessPanel } from '../components/DocumentReadinessPanel';
 // AI systems domain route.
@@ -2140,7 +2141,13 @@ export default function ProjectPage() {
                       !isOwner ||
                       generateMutation.isPending ||
                       !selectedDocumentTypes.length ||
-                      readinessQuery.data?.status === 'insufficient'
+                      (readinessQuery.data?.documents?.length
+                        ? readinessQuery.data.documents.some(
+                            ({ documentType, status }) =>
+                              selectedDocumentTypes.includes(documentType) &&
+                              status === 'insufficient',
+                          )
+                        : readinessQuery.data?.status === 'insufficient')
                     }
                     className="rounded-md bg-emerald-600 px-5 py-3 font-semibold text-white hover:bg-emerald-500 disabled:opacity-60"
                   >
@@ -2203,7 +2210,7 @@ export default function ProjectPage() {
                   {Array.from(documentsGrouping.groups.entries()).map(
                     ([type, docs]) => {
                       const latest = docs[0];
-                      const previous = docs.slice(1, 3);
+                      const previous = docs.slice(1);
                       const version =
                         documentsGrouping.versions.get(latest.id) ??
                         docs.length;
@@ -2297,10 +2304,10 @@ export default function ProjectPage() {
                                         })}
                                       </span>
                                       <button
-                                        onClick={() => handleDownload(doc)}
+                                        onClick={() => handlePreview(doc)}
                                         className="text-sky-600 hover:text-sky-500"
                                       >
-                                        Download
+                                        Open version {doc.version ?? ver}
                                       </button>
                                     </li>
                                   );
@@ -2679,6 +2686,32 @@ export default function ProjectPage() {
         url={previewUrl}
         isLoading={previewLoading}
         onClose={closePreview}
+        details={
+          previewDoc && (
+            <DocumentReviewPanel
+              key={previewDoc.id}
+              document={
+                documentsQuery.data?.find(({ id }) => id === previewDoc.id) ??
+                previewDoc
+              }
+              versions={documentsQuery.data ?? []}
+              projectId={projectId}
+              companyId={activeCompanyId}
+              isOwner={viewerRole === 'OWNER'}
+              canReview={
+                viewerRole === 'REVIEWER' ||
+                viewerRole === 'APPROVER' ||
+                Boolean(
+                  user?.companies?.some(
+                    ({ companyId, role }) =>
+                      companyId === activeCompanyId && role === 'ADMIN',
+                  ),
+                )
+              }
+              onDownload={(format) => void handleDownload(previewDoc, format)}
+            />
+          )
+        }
       />
     </AppShell>
   );

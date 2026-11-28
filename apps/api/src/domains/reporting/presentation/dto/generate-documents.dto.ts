@@ -4,6 +4,7 @@ import {
   IsArray,
   IsIn,
   IsString,
+  MaxLength,
   Matches,
   ValidateIf,
 } from 'class-validator';
@@ -30,4 +31,10 @@ export class RegenerateDocumentDto extends GenerationOperationDto {
   @IsString()
   @Matches(/^[a-z0-9-]{1,80}$/)
   sectionId?: string;
+
+  @ValidateIf((_, value: unknown) => value !== undefined)
+  @IsString()
+  @MaxLength(4000)
+  @Matches(/\S/)
+  replacementText?: string;
 }

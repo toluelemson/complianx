@@ -1,4 +1,8 @@
 import MarkdownIt from 'markdown-it';
+import {
+  coverFields,
+  type DocumentCover,
+} from '../../application/report-generation/document-publication';
 
 type Heading = { level: number; id: string; text: string };
 
@@ -132,8 +136,9 @@ function renderToc(headings: Heading[]) {
 export function renderDocumentHtml(
   title: string,
   markdown: string,
-  options?: { preview?: boolean },
+  options?: { preview?: boolean; cover?: DocumentCover },
 ) {
+  const cover = options?.cover;
   const { html: body, headings } = renderWithAnchors(markdown ?? '');
   const toc = renderToc(headings);
   const companyName = extractCoverField(markdown, 'Company') || 'Not provided';
@@ -220,6 +225,30 @@ export function renderDocumentHtml(
           background: rgba(45, 212, 191, 0.12);
           filter: blur(8px);
         }
+        .cover-versioned {
+          background: #f8fafc;
+          border-radius: 14px;
+          color: var(--ink);
+          padding: 2rem;
+        }
+        .cover.cover-versioned h1 {
+          color: var(--ink);
+          font-size: 30px;
+        }
+        .cover-versioned::before, .cover-versioned::after { display: none; }
+        .cover-versioned dl {
+          display: grid;
+          grid-template-columns: minmax(9rem, 1fr) 2fr;
+          margin: 1.5rem 0 0;
+          font-size: 13px;
+        }
+        .cover-versioned dt, .cover-versioned dd {
+          margin: 0;
+          padding: 0.45rem 0.5rem;
+          border-bottom: 1px solid var(--line);
+          overflow-wrap: anywhere;
+        }
+        .cover-versioned dt { font-weight: 600; }
         .cover-top {
           display: flex;
           justify-content: space-between;
@@ -498,14 +527,50 @@ export function renderDocumentHtml(
           table {
             box-shadow: none;
           }
+          .cover-versioned { break-after: page; }
+          .versioned-report .content {
+            padding: 0.85rem 1rem 0;
+            border: 0;
+          }
+          .versioned-report .report-footer { display: none; }
+          .versioned-report .content h3 + table { table-layout: fixed; }
+          .versioned-report :is(th, td) { padding: 0.44rem 0.55rem; }
+          .versioned-report .content h1 {
+            font-size: 19pt;
+            letter-spacing: -0.02em;
+          }
+          table {
+            overflow: visible;
+            break-inside: auto;
+            page-break-inside: auto;
+            font-size: 10pt;
+          }
+          thead { display: table-header-group; }
+          tr { break-inside: avoid; }
+          th, td { overflow-wrap: anywhere; }
           .content {
             border-color: #e2e8f0;
           }
         }
       </style>
     </head>
-    <body>
+    <body${cover ? ' class="versioned-report"' : ''}>
       <div class="report-shell">
+        ${
+          cover
+            ? `
+        <section class="cover cover-versioned">
+          <h1>${escapeHtml(cover.title)}</h1>
+          <dl>
+            ${coverFields(cover)
+              .map(
+                ([label, value]) =>
+                  `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`,
+              )
+              .join('')}
+          </dl>
+        </section>`
+            : `
         <section class="cover">
           <div class="cover-top">
             <div>
@@ -545,7 +610,8 @@ export function renderDocumentHtml(
               Generated on<br />${generatedOn}
             </div>
           </div>
-        </section>
+        </section>`
+        }
 
         ${toc}
 
@@ -557,7 +623,7 @@ export function renderDocumentHtml(
               AI compliance documentation service
             </div>
             <div>
-              Generated on ${generatedOn}
+              Generated on ${cover?.generatedAt.slice(0, 10) ?? generatedOn}
             </div>
           </div>
         </main>

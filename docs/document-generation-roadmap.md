@@ -56,11 +56,11 @@ The source snapshot captures the inputs actually used by the generator. It conta
 | 4 | P1.6 Selective regeneration and comparison | VERIFIED |
 | 4 | P1.7 Document framework metadata and type validation | VERIFIED |
 | 4 | P1.8 HTML and PDF rendering security | VERIFIED |
-| 5 | P2.1 PDF layout and metadata | NOT_STARTED |
-| 5 | P2.2 DOCX renderer | NOT_STARTED |
-| 5 | P2.3 Version-specific audit exports | NOT_STARTED |
-| 5 | P2.4 Document workspace | NOT_STARTED |
-| 5 | P2.5 Evidence citation inspection | NOT_STARTED |
+| 5 | P2.1 PDF layout and metadata | VERIFIED |
+| 5 | P2.2 DOCX renderer | VERIFIED |
+| 5 | P2.3 Version-specific audit exports | VERIFIED |
+| 5 | P2.4 Document workspace | VERIFIED |
+| 5 | P2.5 Evidence citation inspection | VERIFIED |
 
 ## Regulatory and evidence model
 
@@ -137,3 +137,31 @@ The Markdown renderer escapes headings and titles, uses unique fragment links, r
 Apply the additive [run migration](../apps/api/prisma/migrations/20261128170000_document_generation_runs/migration.sql) before rolling out the matched API and worker. Drain or record the state of active jobs before switching versions. Keep run rows, snapshots and reservations during rollback. A run left waiting after a rollback can be resumed once its tracked callback is available again.
 
 Verification passed with 211 API tests, 80 web tests, 22 PostgreSQL integration tests, and 12 HTTP tests. Recovery tests resume the original snapshot after a project edit, save only one charged version per operation, preserve unaffected sections on regeneration, and block publication on cancellation. The populated migration, Prisma validation, API and web type checks, build and lint passed.
+
+## Milestone 5 document workspace and exports
+
+PDF and DOCX render the same saved Markdown assembled from structured sections, requirement links, evidence, review gaps, and version history. The cover takes the system, organization, responsible owner, framework, template revision, date, and version from server records. Both formats have numbered sections and pages. Print tables repeat headers across pages, and the PDF table of contents uses fragment links. The cover records approval status at generation. Later decisions appear alongside the saved files in the workspace and in the audit package.
+
+The renderer writes each format under an exclusive storage key and records its checksum and size in `DocumentFile`. Publication selects a candidate version, renders outside the database transaction, and verifies the version under the project lock before committing both files and the quota. A concurrent publish can force a rerender from the saved draft. Quota charges once for the published version. The download endpoint reads exact stored bytes and verifies known checksums. Existing PDF-only versions continue to use their saved PDF. [Download and archive service](../apps/api/src/domains/evidence/application/documents/documents.service.ts) · [Format renderer](../apps/api/src/domains/reporting/application/report-generation/document-formats.service.ts)
+
+The document library and project workspace open the existing preview with section navigation, gaps, evidence coverage, review actions, current status, version comparison, and file downloads. Citation details show the exact saved passage, location, file version, review status, source information, and linked requirements. Assigned reviewers and approvers can save a support decision and request corrections. The original review and approval gates still apply.
+
+Owners can queue a selective regeneration or save a manual section edit from the current version. A manual edit creates a draft version without invoking the model and keeps the untouched sections with their original provenance. Replacement text is recorded as an unverified customer assertion. Edited versions use the normal document quota. A later approval requires a fresh review of the new version. The generation endpoint stores the edit in the project database. The Aiki payload carries the run identifier and attempt.
+
+- `GET /api/documents/:id/download?format=docx` downloads the saved editable file. Omitting the format serves PDF.
+- `POST /api/projects/:projectId/generate/:documentId/regenerate` accepts `sectionId` and optional `replacementText`. An edit requires the current version and checks that it remains current at publication.
+- Audit manifest `neuraldocx-package-1.4.0` records format-specific hashes, source snapshot identifiers and hashes, regulatory traceability, assessment and classification records, exact-version approvals and claim decisions, and the evidence inventory. Relevant approved evidence is stored alongside the documents. The manifest identifies evidence withheld by review status. Export stops if an expected file, cited version, or checksum is missing or inconsistent. Previously saved packages retain their bytes and verification path. [Audit export](../apps/api/src/domains/reporting/application/readiness-report/readiness-report.service.ts)
+
+### Rollout and rollback
+
+Apply [the additive export migration](../apps/api/prisma/migrations/20261128180000_document_export_formats/migration.sql) and deploy matching API, web, and Aiki builds after draining active generation. Keep matched backups of the database and configured storage, including stored Word files and source snapshots. Confirm current and historic downloads before reopening traffic.
+
+Drain pending section edits before rolling back to the Milestone 4 API. Keep the export migration, document files, source snapshots and approval history. The prior API continues to serve stored PDFs. Restore a matched database and storage backup together if a data restore is required.
+
+### Verification and release checks
+
+- The monorepo build, 212 API tests, 80 web tests, type checks, and lint passed. Lint reported 389 API warnings and 56 web warnings with zero errors.
+- Prisma validated the schema. The migration applied to a populated database and all migrations applied to a fresh test database. All 23 PostgreSQL integration tests, 12 HTTP tests, and 12 Chromium checks passed.
+- Synthetic fixtures exercised high-risk recruitment, incomplete evidence and classification, conflicting evidence, and edits after approval. The tests checked historical PDF and DOCX bytes, section checkpoints, approval transitions, and package integrity.
+- A local Aiki worker completed generation through the Nest API using a synthetic model provider and approved text evidence. The resulting PDF and DOCX preserved the cited passage and the version metadata. Poppler and LibreOffice rendered both formats for visual review.
+- Production approval, a restored-database migration rehearsal, configured live-provider generation, and production storage and memory measurements remain release checks.

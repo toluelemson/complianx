@@ -26,6 +26,10 @@ export type ExtractedArtifact = {
   citationKey: string;
   originalName: string;
   reviewStatus: 'APPROVED';
+  source?: string | null;
+  uploadedAt?: string;
+  reviewedAt?: string | null;
+  provenanceNote?: string | null;
   extractedAt: string;
   status: ArtifactExtractionStatus;
   passages: EvidencePassage[];
@@ -35,6 +39,9 @@ const artifactSelect = {
   id: true,
   projectId: true,
   originalName: true,
+  source: true,
+  createdAt: true,
+  provenanceNote: true,
   storedName: true,
   mimeType: true,
   size: true,
@@ -131,6 +138,10 @@ export class EvidenceExtractionService {
       citationKey: artifact.citationKey,
       checksum: artifact.checksum,
       reviewStatus: 'APPROVED' as const,
+      source: artifact.source,
+      uploadedAt: artifact.createdAt.toISOString(),
+      reviewedAt: artifact.reviewedAt?.toISOString() ?? null,
+      provenanceNote: artifact.provenanceNote,
     };
     let status: ArtifactExtractionStatus;
     let passages: EvidencePassage[] = [];

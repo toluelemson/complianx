@@ -110,12 +110,16 @@ export class GeneratorController {
     @Body() request: RegenerateDocumentDto,
   ) {
     const companyId = this.resolveCompanyId(req);
+    const replacementText = request?.replacementText?.trim();
+    if (replacementText && !request.sectionId)
+      throw new BadRequestException('Choose a section to revise.');
     const type = await this.generatorService.getRegenerationType(
       projectId,
       documentId,
       req.user.userId,
       companyId,
       request?.sectionId,
+      Boolean(replacementText),
     );
     return this.enqueue({
       projectId,
@@ -125,6 +129,7 @@ export class GeneratorController {
       operationId: request?.operationId ?? randomUUID(),
       regeneratedFromId: documentId,
       sectionId: request?.sectionId,
+      replacementText,
     });
   }
 
@@ -137,6 +142,7 @@ export class GeneratorController {
 
   private async enqueue(job: ReportGenerationJob) {
     return this.runs.enqueue(job, async () => {
+      if (job.replacementText) return;
       const readiness = await this.generatorService.getReadiness(
         job.projectId,
         job.userId,

@@ -216,9 +216,4 @@ export function evidenceKey(evidence: DocumentEvidenceReference) {
   ]);
 }
 
-export function asMarkdownText(text: string) {
-  return text
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/[\\`*_{}[\]()#+\-.!|<>~]/g, '\\$&');
-}
+export { asMarkdownText } from './document-markdown';

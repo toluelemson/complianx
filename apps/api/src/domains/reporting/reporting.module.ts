@@ -1,3 +1,4 @@
+import { DocumentFormatsService } from './application/report-generation/document-formats.service';
 import { Module } from '@nestjs/common';
 import { EvidenceExtractionService } from '../evidence/application/extraction/evidence-extraction.service';
 import { GeneratorService } from './application/report-generation/generator.service';
@@ -35,6 +36,7 @@ import { AuditModule } from '../audit/audit.module';
   ],
   providers: [
     GeneratorService,
+    DocumentFormatsService,
     EvidenceExtractionService,
     ReportGenerationQueueService,
     DocumentGenerationRunsService,

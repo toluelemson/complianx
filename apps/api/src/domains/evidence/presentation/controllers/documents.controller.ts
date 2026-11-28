@@ -6,6 +6,7 @@ import {
   Get,
   Param,
   Patch,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -40,12 +41,17 @@ export class DocumentsController {
   }
 
   @Get('documents/:id/download')
-  download(@Param('id') id: string, @Req() req: AuthenticatedRequest) {
+  download(
+    @Param('id') id: string,
+    @Req() req: AuthenticatedRequest,
+    @Query('format') format?: string,
+  ) {
     const companyId = this.resolveCompanyId(req);
     return this.documentsService.getDocumentForDownload(
       id,
       req.user.userId,
       companyId,
+      format,
     );
   }
 

@@ -73,6 +73,7 @@ export class DocumentGenerationRunsService {
           previous.userId !== job.userId ||
           previous.companyId !== (job.companyId ?? null) ||
           previous.sectionId !== (job.sectionId ?? null) ||
+          previous.replacementText !== (job.replacementText ?? null) ||
           previous.regeneratedFromId !== (job.regeneratedFromId ?? null) ||
           previous.documentTypes.join(',') !== documentTypes.join(',')
         ) {
@@ -88,6 +89,7 @@ export class DocumentGenerationRunsService {
           operationId: job.operationId,
           regeneratedFromId: job.regeneratedFromId,
           sectionId: job.sectionId,
+          replacementText: job.replacementText,
           documentTypes,
           totalSections: job.sectionId
             ? 1

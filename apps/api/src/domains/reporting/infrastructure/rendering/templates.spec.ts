@@ -17,6 +17,37 @@ describe('document HTML rendering', () => {
     expect(html).not.toContain('>Threshold < 10<');
   });
 
+  it('includes trusted version metadata on the PDF cover', () => {
+    const html = renderDocumentHtml(
+      'Risk assessment',
+      '- **Company:** Example from draft',
+      {
+        cover: {
+          title: 'Risk assessment',
+          systemName: 'Fictional screening assistant',
+          companyName: 'Recorded organization',
+          owner: 'Compliance team',
+          version: 4,
+          frameworkKey: 'risk-assessment',
+          regulatoryContentVersion: null,
+          templateVersion: '1.0.0',
+          generatedAt: '2026-11-28T00:00:00.000Z',
+        },
+      },
+    );
+    const cover = html
+      .split('<section class="cover cover-versioned">')[1]
+      .split('</section>')[0];
+    expect(cover).toContain('<dt>Version</dt><dd>4</dd>');
+    expect(cover).toContain(
+      '<dt>Approval status at generation</dt><dd>Draft</dd>',
+    );
+    expect(cover).toContain(
+      '<dt>Organization</dt><dd>Recorded organization</dd>',
+    );
+    expect(cover).not.toContain('Example from draft');
+  });
+
   it('restricts generated links to absolute HTTPS and keeps images as text', () => {
     const html = renderDocumentHtml(
       'Preview',

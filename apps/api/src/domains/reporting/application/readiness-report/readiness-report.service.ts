@@ -12,6 +12,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import archiver from 'archiver';
 import { basename } from 'node:path';
 import { promises as fs } from 'node:fs';
+import {
+  archiveDocumentInclude,
+  citedEvidence,
+  documentVersionManifest,
+  storedDocumentFiles,
+} from '../../../evidence/application/documents/document-archive';
 import { ProjectsService } from '../../../ai-systems/application/projects/projects.service';
 import {
   assessmentReassessmentReasons,
@@ -148,7 +154,10 @@ export class ReadinessReportService {
               where: { id: projectId, companyId },
               include: {
                 company: { select: { id: true, name: true } },
-                documents: true,
+                documents: {
+                  include: archiveDocumentInclude,
+                  orderBy: [{ type: 'asc' }, { version: 'asc' }],
+                },
                 systemAssets: true,
                 lifecycleEvents: {
                   include: {
@@ -350,6 +359,8 @@ export class ReadinessReportService {
               bucket: string,
               fileName: string,
               path: string,
+              expectedChecksum?: string | null,
+              expectedSize?: number | null,
             ) => {
               if (basename(fileName) !== fileName)
                 throw new BadRequestException('Invalid stored file reference');
@@ -371,35 +382,155 @@ export class ReadinessReportService {
                 chunks.push(bytes);
               }
               const bytes = Buffer.concat(chunks);
-              files.push({
-                path,
-                sha256: createHash('sha256').update(bytes).digest('hex'),
-                size: bytes.length,
-              });
+              const sha256 = createHash('sha256').update(bytes).digest('hex');
+              if (
+                (expectedChecksum && sha256 !== expectedChecksum) ||
+                (expectedSize !== undefined &&
+                  expectedSize !== null &&
+                  expectedSize !== bytes.length)
+              ) {
+                gaps.push(`Stored file failed integrity validation: ${path}`);
+                return;
+              }
+              const stored = { path, sha256, size: bytes.length };
+              files.push(stored);
               contents.push({ path, bytes });
+              return stored;
             };
-            for (const document of project.documents)
-              await capture(
-                'documents',
-                document.url,
-                `documents/${document.id}.pdf`,
-              );
-            const captured = new Set<string>();
-            for (const obligation of currentObligations)
-              for (const link of obligation.evidence) {
-                if (
-                  link.artifact &&
-                  link.artifact.projectId === projectId &&
-                  !captured.has(link.artifact.id)
-                ) {
-                  captured.add(link.artifact.id);
-                  await capture(
-                    'artifacts',
-                    link.artifact.storedName,
-                    `evidence/${link.artifact.id}-${basename(link.artifact.originalName)}`,
+            const versions = await documentVersionManifest(
+              tx,
+              projectId,
+              companyId,
+              project.documents,
+            );
+            const filesByVersion = new Map<
+              string,
+              Array<{
+                format: string;
+                path: string;
+                sha256: string;
+                size: number;
+              }>
+            >();
+            for (const document of project.documents) {
+              const attachments: Array<{
+                format: string;
+                path: string;
+                sha256: string;
+                size: number;
+              }> = [];
+              for (const file of storedDocumentFiles(document)) {
+                if (!/^[a-z0-9]+$/.test(file.format))
+                  throw new BadRequestException('Invalid stored format');
+                const captured = await capture(
+                  'documents',
+                  file.storageKey,
+                  `documents/${document.id}.${file.format}`,
+                  file.checksum,
+                  file.byteSize,
+                );
+                if (captured)
+                  attachments.push({ ...captured, format: file.format });
+              }
+              if (document.content?.markdown) {
+                const path = `documents/${document.id}.md`;
+                const bytes = Buffer.from(document.content.markdown);
+                totalBytes += bytes.length;
+                if (totalBytes > 100 * 1024 * 1024)
+                  throw new BadRequestException(
+                    'Package exceeds the 100 MiB export limit',
                   );
+                const sha256 = createHash('sha256').update(bytes).digest('hex');
+                if (sha256 !== document.contentChecksum)
+                  gaps.push(
+                    `Stored document content failed integrity validation: ${path}`,
+                  );
+                else {
+                  const entry = { path, sha256, size: bytes.length };
+                  attachments.push({ ...entry, format: 'md' });
+                  files.push(entry);
+                  contents.push({ path, bytes });
                 }
               }
+              filesByVersion.set(document.id, attachments);
+            }
+            const cited = project.documents.flatMap(citedEvidence);
+            const relevantArtifactIds = [
+              ...new Set([
+                ...cited.map(({ artifactId }) => artifactId),
+                ...currentObligations.flatMap(({ evidence }) =>
+                  evidence.flatMap(({ artifactId }) =>
+                    artifactId ? [artifactId] : [],
+                  ),
+                ),
+              ]),
+            ];
+            const evidenceRecords = await tx.sectionArtifact.findMany({
+              where: {
+                projectId,
+                section: { projectId },
+                id: { in: relevantArtifactIds },
+              },
+              orderBy: { id: 'asc' },
+            });
+            const artifactsById = new Map(
+              evidenceRecords.map((item) => [item.id, item]),
+            );
+            for (const reference of cited) {
+              const artifact = artifactsById.get(reference.artifactId);
+              if (
+                artifact?.version !== reference.version ||
+                artifact.checksum !== reference.checksum ||
+                artifact.citationKey !== reference.citationKey
+              )
+                gaps.push(
+                  `Missing cited evidence version: ${reference.citationKey} v${reference.version}`,
+                );
+            }
+            const evidenceInventory: Array<{
+              id: string;
+              fileName: string;
+              citationKey: string;
+              version: number;
+              checksum: string;
+              reviewStatus: string;
+              reviewedAt: Date | null;
+              reviewedById: string | null;
+              expiresAt: Date | null;
+              source: string | null;
+              provenanceNote: string | null;
+              file: (typeof files)[number] | null;
+              access: 'INCLUDED' | 'WITHHELD_REVIEW_STATUS';
+            }> = [];
+            for (const artifact of evidenceRecords) {
+              const exportable =
+                artifact.status === 'APPROVED' &&
+                Boolean(artifact.reviewedById && artifact.reviewedAt);
+              const path = `evidence/${artifact.id}-${basename(artifact.originalName).replace(/[^A-Za-z0-9._-]/g, '_')}`;
+              const file = exportable
+                ? await capture(
+                    'artifacts',
+                    artifact.storedName,
+                    path,
+                    artifact.checksum,
+                  )
+                : undefined;
+              evidenceInventory.push({
+                id: artifact.id,
+                fileName: artifact.originalName,
+                citationKey: artifact.citationKey,
+                version: artifact.version,
+                checksum: artifact.checksum,
+                reviewStatus: artifact.status,
+                reviewedAt: artifact.reviewedAt,
+                reviewedById: artifact.reviewedById,
+                expiresAt: artifact.expiresAt,
+                source: artifact.source,
+                provenanceNote: artifact.provenanceNote,
+                file: file ?? null,
+                access: exportable ? 'INCLUDED' : 'WITHHELD_REVIEW_STATUS',
+              });
+            }
             if (gaps.length) {
               throw new BadRequestException({
                 message: 'Compliance package generation is blocked',
@@ -412,7 +543,7 @@ export class ReadinessReportService {
               _max: { version: true },
             });
             const manifest = {
-              manifestVersion: 'neuraldocx-package-1.3.0',
+              manifestVersion: 'neuraldocx-package-1.4.0',
               integrity: {
                 hashAlgorithm: MANIFEST_HASH_ALGORITHM,
                 canonicalization: MANIFEST_CANONICALIZATION,
@@ -455,6 +586,7 @@ export class ReadinessReportService {
                     coverageScore: assessment.coverageScore,
                     versionNumber: assessment.versionNumber,
                     status: assessment.status,
+                    answers: assessment.answers,
                     requirementRows: assessment.requirementRows,
                     changeLog: assessment.changeLog,
                   }
@@ -496,15 +628,11 @@ export class ReadinessReportService {
               })),
               findings: project.findings,
               documentationItems: project.documentationItems,
-              documents: project.documents.map((document) => ({
-                id: document.id,
-                type: document.type,
-                version: document.version,
-                url: document.url,
-                approvalState: document.approvalState,
-                lifecycleStatus: document.lifecycleStatus,
-                provenanceStatus: document.provenanceStatus,
+              documents: versions.map((document) => ({
+                ...document,
+                files: filesByVersion.get(document.id) ?? [],
               })),
+              evidenceInventory,
               review: {
                 workflowStatus: project.workflowStatus,
                 statusEvents: project.statusEvents,

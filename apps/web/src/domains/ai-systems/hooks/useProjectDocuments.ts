@@ -6,6 +6,7 @@ import type {
   BillingPlan,
   BillingUsage,
   DocumentItem,
+  DocumentFileFormat,
   GenerationReadiness,
 } from '@complianx/contracts/ai-systems';
 import {
@@ -22,6 +23,7 @@ import {
   listDocumentGenerationRuns,
   manageDocumentGenerationRun,
 } from '../api';
+import { useDocumentFilePreview } from './useDocumentFilePreview';
 import { selectDocumentTypesForCredits } from '../lib/project-page-logic';
 
 export function useProjectDocuments(
@@ -37,11 +39,7 @@ export function useProjectDocuments(
     () => [...DEFAULT_DOCUMENT_SELECTION],
   );
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
-  const [previewDoc, setPreviewDoc] = useState<DocumentItem | null>(null);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [previewLoading, setPreviewLoading] = useState(false);
-  const previewRequestRef = useRef(0);
-  const previewUrlRef = useRef<string | null>(null);
+  const preview = useDocumentFilePreview<DocumentItem>();
   const queryClient = useQueryClient();
   const completedRuns = useRef(new Map<string, number>());
   const runsKey = ['document-generation-runs', projectId, activeCompanyId];
@@ -211,21 +209,16 @@ export function useProjectDocuments(
     }
     generateMutation.mutate({ documentId, sectionId });
   };
-  const fetchBlob = async (docId: string) => {
-    if (!token) throw new Error('Not authenticated');
-    return downloadDocument(docId);
-  };
-  const handleDownload = async ({
-    id: docId,
-    type,
-    version = 1,
-  }: DocumentItem) => {
+  const handleDownload = async (
+    { id: docId, type, version = 1 }: DocumentItem,
+    format: DocumentFileFormat = 'pdf',
+  ) => {
     try {
       setDownloadingId(docId);
-      const url = URL.createObjectURL(await fetchBlob(docId));
+      const url = URL.createObjectURL(await downloadDocument(docId, format));
       const link = document.createElement('a');
       link.href = url;
-      link.download = `${type}-v${version}.pdf`;
+      link.download = `${type}-v${version}.${format}`;
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -237,29 +230,6 @@ export function useProjectDocuments(
       );
     } finally {
       setDownloadingId(null);
-    }
-  };
-  const handlePreview = async (doc: DocumentItem) => {
-    const requestId = ++previewRequestRef.current;
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
-    setPreviewDoc(doc);
-    setPreviewUrl(null);
-    setPreviewLoading(true);
-    try {
-      const url = URL.createObjectURL(await fetchBlob(doc.id));
-      if (requestId !== previewRequestRef.current)
-        return void URL.revokeObjectURL(url);
-      previewUrlRef.current = url;
-      setPreviewUrl(url);
-    } catch (error) {
-      if (requestId === previewRequestRef.current) {
-        toast.error(
-          error instanceof Error ? error.message : 'Unable to load preview',
-        );
-        setPreviewDoc(null);
-      }
-    } finally {
-      if (requestId === previewRequestRef.current) setPreviewLoading(false);
     }
   };
   const handleZipDownload = async () => {
@@ -280,22 +250,6 @@ export function useProjectDocuments(
       toast.error('Unable to download ZIP');
     }
   };
-  const closePreview = () => {
-    previewRequestRef.current += 1;
-    if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
-    previewUrlRef.current = null;
-    setPreviewDoc(null);
-    setPreviewUrl(null);
-    setPreviewLoading(false);
-  };
-  useEffect(
-    () => () => {
-      previewRequestRef.current += 1;
-      if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
-    },
-    [],
-  );
-
   const selectionIsDefault =
     DEFAULT_DOCUMENT_SELECTION.every((type) =>
       selectedDocumentTypes.includes(type),
@@ -324,13 +278,9 @@ export function useProjectDocuments(
     generateMutation,
     handleGenerateClick,
     handleRegenerate,
+    ...preview,
     downloadingId,
-    previewDoc,
-    previewUrl,
-    previewLoading,
     handleDownload,
-    handlePreview,
     handleZipDownload,
-    closePreview,
   };
 }

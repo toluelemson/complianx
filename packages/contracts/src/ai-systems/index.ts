@@ -199,6 +199,8 @@ export type ProjectListSection = {
   updatedAt: string;
 };
 
+export type DocumentFileFormat = 'pdf' | 'docx';
+
 export type DocumentItem = {
   id: string;
   type: string;
@@ -210,6 +212,7 @@ export type DocumentItem = {
   lifecycleStatus?: 'CURRENT' | 'SUPERSEDED' | 'ARCHIVED' | 'FAILED';
   provenanceStatus?: 'COMPLETE' | 'PARTIAL' | 'UNVERIFIED';
   templateVersion?: string | null;
+  formats?: DocumentFileFormat[];
   operationId?: string | null;
   sourceSnapshotId?: string | null;
   contentChecksum?: string | null;
@@ -275,6 +278,10 @@ export type DocumentEvidencePassage = DocumentPassageReference & {
   text: string;
   extractedAt: string;
   reviewStatus: 'APPROVED';
+  source?: string | null;
+  uploadedAt?: string;
+  reviewedAt?: string | null;
+  provenanceNote?: string | null;
   requirementIds: string[];
 };
 
@@ -287,9 +294,10 @@ export type DocumentDraftSection = {
   id: string;
   title: string;
   templateSectionId?: string;
-  generationStatus?: 'GENERATED' | 'GAP_ONLY' | 'EXCLUDED';
+  generationStatus?: 'GENERATED' | 'GAP_ONLY' | 'EXCLUDED' | 'EDITED';
   reviewStatus?: 'PENDING';
   generatedAt?: string;
+  editedById?: string;
   sourceSnapshotId?: string;
   modelId?: string;
   promptVersion?: string;
@@ -310,6 +318,7 @@ export type DocumentDraftSection = {
 };
 
 export type DocumentRequirementTrace = {
+  sourceSnapshotId?: string;
   obligationId: string;
   catalogueRequirementId: string;
   title: string;
@@ -375,6 +384,7 @@ export type ProjectListItem = {
       | 'type'
       | 'createdAt'
       | 'version'
+      | 'formats'
       | 'frameworkKey'
       | 'regulatoryContentVersion'
       | 'approvalState'

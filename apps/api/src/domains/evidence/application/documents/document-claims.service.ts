@@ -151,32 +151,37 @@ export class DocumentClaimsService {
       allowApprover: true,
       allowCompanyMember: true,
     });
-    const [content, decisions, snapshot] = await Promise.all([
+    const [content, decisions] = await Promise.all([
       this.prisma.documentContent.findUnique({ where: { documentId } }),
       this.prisma.documentClaimReview.findMany({
         where: { documentId },
         orderBy: { claimId: 'asc' },
       }),
-      document.sourceSnapshotId
-        ? this.prisma.documentSourceSnapshot.findFirst({
-            where: {
-              id: document.sourceSnapshotId,
-              projectId: document.projectId,
-            },
-            select: { content: true },
-          })
-        : null,
     ]);
-    const source = snapshot?.content;
-    const requirements =
-      source && typeof source === 'object' && !Array.isArray(source)
-        ? source.traceability
-        : [];
+    const sections = content ? storedSections(content.sections) : [];
+    const ids = new Set(
+      sections.flatMap(({ sourceSnapshotId }) =>
+        sourceSnapshotId ? [sourceSnapshotId] : [],
+      ),
+    );
+    if (document.sourceSnapshotId) ids.add(document.sourceSnapshotId);
+    const sources = await this.prisma.documentSourceSnapshot.findMany({
+      where: { id: { in: [...ids] }, projectId: document.projectId },
+      select: { id: true, content: true },
+    });
     return {
-      requirements: Array.isArray(requirements)
-        ? (requirements as unknown as DocumentRequirementTrace[])
-        : [],
-      sections: content ? storedSections(content.sections) : [],
+      requirements: sources.flatMap(({ id, content }) => {
+        const requirements =
+          content && typeof content === 'object' && !Array.isArray(content)
+            ? content.traceability
+            : [];
+        return Array.isArray(requirements)
+          ? (requirements as unknown as DocumentRequirementTrace[]).map(
+              (record) => ({ ...record, sourceSnapshotId: id }),
+            )
+          : [];
+      }),
+      sections,
       evidence: content ? storedPassages(content.evidence) : [],
       decisions: decisions.map(
         ({ documentId: _documentId, reviewedAt, ...decision }) => ({

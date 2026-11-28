@@ -1,3 +1,4 @@
+import { DocumentFormatsService } from './document-formats.service';
 import { GeneratorService } from './generator.service';
 
 describe('GeneratorService document lifecycle', () => {
@@ -5,12 +6,17 @@ describe('GeneratorService document lifecycle', () => {
     project: { findUnique: jest.fn() },
     document: {
       findFirst: jest.fn(),
+      findMany: jest.fn(),
       findUnique: jest.fn(),
       update: jest.fn(),
       aggregate: jest.fn(),
       create: jest.fn(),
     },
-    documentSourceSnapshot: { findUnique: jest.fn(), create: jest.fn() },
+    documentSourceSnapshot: {
+      findMany: jest.fn(),
+      findUnique: jest.fn(),
+      create: jest.fn(),
+    },
     documentContent: { create: jest.fn() },
     documentGenerationDraft: { findUnique: jest.fn(), create: jest.fn() },
     $transaction: jest.fn(),
@@ -27,6 +33,7 @@ describe('GeneratorService document lifecycle', () => {
   const composition = { mergeSections: jest.fn(), renderHtml: jest.fn() };
   const storage = {
     ensure: jest.fn(),
+    write: jest.fn(),
     resolve: jest.fn(),
     remove: jest.fn(),
   };
@@ -36,10 +43,13 @@ describe('GeneratorService document lifecycle', () => {
     prisma as never,
     projects as never,
     llm as never,
-    pdf as never,
+    new DocumentFormatsService(
+      pdf as never,
+      composition as never,
+      storage as never,
+    ),
     monetization as never,
     composition as never,
-    storage as never,
     audit as never,
     extraction as never,
   );
@@ -70,6 +80,8 @@ describe('GeneratorService document lifecycle', () => {
     projects.assertOwnership.mockResolvedValue({ companyId: 'company-1' });
     prisma.project.findUnique.mockResolvedValue(fixture);
     prisma.document.findFirst.mockResolvedValue(null);
+    prisma.document.findMany.mockResolvedValue([]);
+    prisma.documentSourceSnapshot.findMany.mockResolvedValue([]);
     prisma.document.findUnique.mockResolvedValue(null);
     prisma.document.aggregate.mockResolvedValue({ _max: { version: 0 } });
     prisma.document.create.mockImplementation(async ({ data }) => data);
@@ -211,7 +223,13 @@ describe('GeneratorService document lifecycle', () => {
     );
     expect(prisma.document.findFirst).toHaveBeenCalledWith({
       where: { id: 'other-document', projectId: 'project-1' },
-      select: { type: true, templateVersion: true, content: true },
+      select: {
+        type: true,
+        templateVersion: true,
+        sourceSnapshotId: true,
+        lifecycleStatus: true,
+        content: true,
+      },
     });
   });
 

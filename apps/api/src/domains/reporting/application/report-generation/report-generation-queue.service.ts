@@ -5,6 +5,7 @@ export type ReportGenerationJob = {
   generationId?: string;
   attempt?: number;
   sectionId?: string;
+  replacementText?: string;
   projectId: string;
   userId: string;
   companyId?: string;

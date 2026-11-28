@@ -1,3 +1,4 @@
+import { supportedDocumentFormats } from '../../../evidence/application/documents/document-archive';
 import {
   ForbiddenException,
   Injectable,
@@ -76,6 +77,7 @@ const projectListInclude = Prisma.validator<Prisma.ProjectInclude>()({
     select: {
       id: true,
       type: true,
+      files: { select: { format: true } },
       createdAt: true,
       version: true,
       frameworkKey: true,
@@ -587,6 +589,7 @@ export class ProjectsService {
       documents: project.documents.map((document) => ({
         id: document.id,
         type: document.type,
+        formats: supportedDocumentFormats(document.files),
         createdAt: document.createdAt.toISOString(),
         version: document.version,
         frameworkKey: document.frameworkKey,

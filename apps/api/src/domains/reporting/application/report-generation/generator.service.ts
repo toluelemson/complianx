@@ -7,7 +7,7 @@ import type {
 } from '@complianx/contracts/ai-systems';
 import {
   BadRequestException,
-  Inject,
+  ConflictException,
   Injectable,
   Logger,
   NotFoundException,
@@ -35,7 +35,11 @@ import {
   evidencePassageIndex,
   focusReportSection,
 } from './section-evidence-retrieval';
-import { PdfService } from '../../../../platform/pdf/pdf.service';
+import {
+  DocumentFormatsService,
+  type RenderedDocumentFile,
+} from './document-formats.service';
+import { jsonRecord, publicationMarkdown } from './document-publication';
 import { MonetizationService } from '../../../subscriptions/application/monetization.service';
 import {
   checkDocumentReadiness,
@@ -50,10 +54,6 @@ import { validGroundingEvidence } from '../../../evidence/application/extraction
 import type { GeneratedDocumentType } from './document-types';
 import { ReportCompositionService } from './report-composition.service';
 import { AuditService } from '../../../audit/application/audit.service';
-import {
-  FILE_STORAGE,
-  type FileStorage,
-} from '../../../../platform/files/file-storage.port';
 import { canonicalizeManifest } from '../readiness-report/compliance-package-manifest';
 import {
   currentReportObligations,
@@ -69,6 +69,7 @@ type GenerationOptions = {
   companyId?: string;
   regeneratedFromId?: string;
   sectionId?: string;
+  replacementText?: string;
   run?: GenerationRunControl;
 };
 
@@ -86,20 +87,25 @@ type PreparedInputs = {
   evidenceAppendix: string;
 };
 type PreparedGeneration = PreparedInputs & { sourceSnapshotId: string };
+type VersionBase = Pick<
+  Document,
+  'type' | 'templateVersion' | 'sourceSnapshotId' | 'lifecycleStatus'
+> & {
+  content: DocumentContent | null;
+};
+class VersionAllocationConflict extends Error {}
 
 @Injectable()
 export class GeneratorService {
-  private readonly storageBucket = 'documents';
   private readonly logger = new Logger(GeneratorService.name);
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly projectsService: ProjectsService,
     private readonly llmService: LlmService,
-    private readonly pdfService: PdfService,
+    private readonly formats: DocumentFormatsService,
     private readonly monetization: MonetizationService,
     private readonly composition: ReportCompositionService,
-    @Inject(FILE_STORAGE) private readonly storage: FileStorage,
     private readonly audit: AuditService,
     private readonly extraction: EvidenceExtractionService,
   ) {}
@@ -126,13 +132,22 @@ export class GeneratorService {
     userId: string,
     companyId: string,
     sectionId?: string,
+    edit = false,
   ) {
     await this.projectsService.assertOwnership(projectId, userId, companyId);
     const original = await this.prisma.document.findFirst({
       where: { id: documentId, projectId },
-      select: { type: true, templateVersion: true, content: true },
+      select: {
+        type: true,
+        templateVersion: true,
+        sourceSnapshotId: true,
+        lifecycleStatus: true,
+        content: true,
+      },
     });
     if (!original) throw new NotFoundException('Document not found');
+    if (edit && original.lifecycleStatus !== 'CURRENT')
+      throw new ConflictException('Only the current version can be edited.');
     const type = resolveDocumentTypes([original.type])[0];
     if (sectionId)
       this.requireSectionBase(original, getDocumentDefinition(type), sectionId);
@@ -179,11 +194,7 @@ export class GeneratorService {
     }
     if (!pending.length) return types.map((type) => completed.get(type)!);
 
-    let base: {
-      type: string;
-      templateVersion: string | null;
-      content: DocumentContent | null;
-    } | null = null;
+    let base: VersionBase | null = null;
     if (options.regeneratedFromId) {
       base = await this.prisma.document.findFirst({
         where: {
@@ -191,7 +202,13 @@ export class GeneratorService {
           projectId,
           type: { in: types },
         },
-        select: { type: true, templateVersion: true, content: true },
+        select: {
+          type: true,
+          templateVersion: true,
+          sourceSnapshotId: true,
+          lifecycleStatus: true,
+          content: true,
+        },
       });
       if (!base || types.length !== 1)
         throw new NotFoundException('Document not found');
@@ -202,22 +219,27 @@ export class GeneratorService {
     let prepared: PreparedGeneration | undefined;
     const run = options.run;
     for (const { type, operationKey, keys, staged } of pending) {
-      const spec = DOCUMENT_SPECS[type];
       await run?.touch(this.prisma, 'PREPARING');
-      const id = randomUUID();
-      const fileName = `${id}.pdf`;
-      // Independent attempts reserve separately. The project lock commits only
-      // the winning document and its reservation for a generation operation.
       const reservation = await this.monetization.reserveDocumentsForProject(
         projectId,
         1,
-        run?.reservationKey(operationKey) ?? `${operationKey}:${id}`,
+        run?.reservationKey(operationKey) ?? `${operationKey}:${randomUUID()}`,
       );
-      let rendered = false;
-      let beganPersistence = false;
       try {
         await run?.touch();
         let draft = staged;
+        if (!draft && options.replacementText && options.sectionId && base) {
+          draft = await this.stageManualDraft(
+            projectId,
+            type,
+            operationKey,
+            base,
+            options.sectionId,
+            options.replacementText,
+            userId,
+            run,
+          );
+        }
         if (!draft) {
           prepared ??= await this.prepareDrafts(
             projectId,
@@ -246,19 +268,135 @@ export class GeneratorService {
             revision,
           );
         }
-        await run?.touch(this.prisma, 'RENDERING');
-        const finalMarkdown = draft.markdown;
-        const html = this.composition.renderHtml(spec.label, finalMarkdown);
-        await this.storage.ensure(this.storageBucket);
-        rendered = true;
-        const pdf = await this.pdfService.htmlToPdf(
-          html,
-          this.storage.resolve(this.storageBucket, fileName),
+        const record = await this.publishDraft(
+          draft,
+          type,
+          operationId,
+          keys,
+          userId,
+          ownerProject.companyId,
+          options,
+          reservation,
         );
-        const fileChecksum = createHash('sha256').update(pdf).digest('hex');
-        const contentChecksum = createHash('sha256')
-          .update(finalMarkdown)
-          .digest('hex');
+        completed.set(type, record);
+      } catch (error) {
+        await this.releaseReservation(reservation);
+        throw error;
+      }
+    }
+    return types.map((type) => completed.get(type)!);
+  }
+
+  private async publishDraft(
+    draft: DocumentGenerationDraft,
+    type: GeneratedDocumentType,
+    operationId: string,
+    keys: string[],
+    userId: string,
+    companyId: string | null,
+    options: GenerationOptions,
+    reservation: Awaited<
+      ReturnType<MonetizationService['reserveDocumentsForProject']>
+    >,
+  ) {
+    const { projectId, operationKey } = draft;
+    const run = options.run;
+    const sections = draft.sections as unknown as DocumentDraftSection[];
+    const evidence = draft.evidence as unknown as DocumentEvidencePassage[];
+    const sourceIds = [
+      ...new Set([
+        draft.sourceSnapshotId,
+        ...sections.flatMap(({ sourceSnapshotId }) =>
+          sourceSnapshotId ? [sourceSnapshotId] : [],
+        ),
+      ]),
+    ];
+    const sources = await this.prisma.documentSourceSnapshot.findMany({
+      where: { id: { in: sourceIds }, projectId },
+      select: { id: true, content: true },
+    });
+    const source = jsonRecord(
+      sources.find(({ id }) => id === draft.sourceSnapshotId)?.content,
+    );
+    const profile = jsonRecord(jsonRecord(source.input).profile);
+    const fromProfile = (field: string) => {
+      const value = profile[field];
+      return typeof value === 'string' && value.trim() ? value : 'Not recorded';
+    };
+    const traceability = sourceIds.flatMap((id) => {
+      const trace = jsonRecord(
+        sources.find((row) => row.id === id)?.content,
+      ).traceability;
+      return Array.isArray(trace)
+        ? (trace as unknown as DocumentRequirementTrace[])
+        : [];
+    });
+    const requirements = [
+      ...new Map(
+        traceability.map((trace) => [trace.obligationId, trace]),
+      ).values(),
+    ];
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await run?.touch(this.prisma, 'RENDERING');
+      const history = await this.prisma.document.findMany({
+        where: { projectId, type },
+        orderBy: { version: 'desc' },
+        take: 20,
+        select: {
+          id: true,
+          version: true,
+          createdAt: true,
+          approvalState: true,
+        },
+      });
+      const id = randomUUID();
+      const version = (history[0]?.version ?? 0) + 1;
+      const createdAt = new Date();
+      const frameworkKey = getDocumentDefinition(type).frameworkKey;
+      const from = history.find(
+        (entry) => entry.id === options.regeneratedFromId,
+      );
+      const section = sections.find(
+        (entry) => entry.id === options.sectionId,
+      )?.title;
+      const change = options.replacementText
+        ? `Edited section ${section ?? ''}`
+        : section
+          ? `Regenerated section ${section}`
+          : options.regeneratedFromId
+            ? 'Regenerated document'
+            : 'Generated draft';
+      const finalMarkdown = publicationMarkdown(
+        draft.markdown,
+        sections,
+        evidence,
+        requirements,
+        history,
+        { version, createdAt },
+        from ? `${change} from version ${from.version}` : change,
+      );
+      const contentChecksum = createHash('sha256')
+        .update(finalMarkdown)
+        .digest('hex');
+      let beganPersistence = false;
+      let artifacts: RenderedDocumentFile[] = [];
+      try {
+        artifacts = await this.formats.render(id, {
+          cover: {
+            title: DOCUMENT_SPECS[type].label,
+            systemName: fromProfile('name'),
+            companyName: fromProfile('company'),
+            owner: fromProfile('responsibleOwner'),
+            version,
+            generatedAt: createdAt.toISOString(),
+            frameworkKey,
+            regulatoryContentVersion: draft.regulatoryContentVersion,
+            templateVersion: draft.templateVersion,
+          },
+          markdown: finalMarkdown,
+        });
+        const pdf = artifacts.find(({ format }) => format === 'pdf');
+        if (!pdf) throw new Error('PDF renderer returned no document');
         beganPersistence = true;
         const record = await this.prisma.$transaction(async (tx) => {
           await tx.$queryRaw`SELECT id FROM "Project" WHERE id = ${projectId} FOR UPDATE`;
@@ -273,6 +411,15 @@ export class GeneratorService {
             where: { projectId, type },
             _max: { version: true },
           });
+          if ((latest._max.version ?? 0) + 1 !== version)
+            throw new VersionAllocationConflict();
+          if (
+            options.replacementText &&
+            current?.id !== options.regeneratedFromId
+          )
+            throw new ConflictException(
+              'The source version has changed. Open the current version to edit it.',
+            );
           if (current) {
             await tx.document.update({
               where: { id: current.id },
@@ -285,16 +432,18 @@ export class GeneratorService {
               id,
               projectId,
               type,
-              url: fileName,
+              url: pdf.storageKey,
               operationKey,
               operationId,
-              version: (latest._max.version ?? 0) + 1,
+              version,
+              createdAt,
               frameworkKey: getDocumentDefinition(type).frameworkKey,
               regulatoryContentVersion: draft.regulatoryContentVersion,
               templateVersion: draft.templateVersion,
               sourceSnapshotId: draft.sourceSnapshotId,
               contentChecksum,
-              fileChecksum,
+              fileChecksum: pdf.checksum,
+              files: { create: artifacts },
               modelId: draft.modelId,
               promptVersion: draft.promptVersion,
               regeneratedFromId: options.regeneratedFromId,
@@ -308,11 +457,12 @@ export class GeneratorService {
               documentId: id,
               sections: draft.sections as Prisma.InputJsonArray,
               evidence: draft.evidence as Prisma.InputJsonArray,
+              markdown: finalMarkdown,
             },
           });
-          if (ownerProject.companyId) {
+          if (companyId) {
             const auditContext = {
-              companyId: ownerProject.companyId,
+              companyId,
               projectId,
               actorId: userId,
               entityType: 'Document',
@@ -336,14 +486,16 @@ export class GeneratorService {
               {
                 ...auditContext,
                 entityId: id,
-                action: options.regeneratedFromId
-                  ? 'DOCUMENT_REGENERATED'
-                  : 'DOCUMENT_GENERATED',
+                action: options.replacementText
+                  ? 'DOCUMENT_SECTION_EDITED'
+                  : options.regeneratedFromId
+                    ? 'DOCUMENT_REGENERATED'
+                    : 'DOCUMENT_GENERATED',
                 afterSnapshot: {
                   version: document.version,
                   sourceSnapshotId: draft.sourceSnapshotId,
                   sectionId: options.sectionId ?? null,
-                  fileChecksum,
+                  fileChecksum: pdf.checksum,
                 },
               },
               tx,
@@ -352,32 +504,30 @@ export class GeneratorService {
           return document;
         });
         if (record.id !== id) {
-          await this.discardAttempt(fileName, reservation);
+          await this.formats.discard(
+            artifacts.map(({ storageKey }) => storageKey),
+          );
+          await this.releaseReservation(reservation);
         }
-        completed.set(type, record);
+        return record;
       } catch (error) {
-        // Keep the file if the outcome cannot be established after a database outage.
+        // Preserve files when a database outage leaves the commit outcome unknown.
         const committed = beganPersistence
           ? await this.prisma.document
               .findUnique({ where: { id } })
               .catch(() => undefined)
           : null;
-        if (committed) {
-          completed.set(type, committed);
-          continue;
-        }
-        await this.discardAttempt(
-          rendered &&
-            committed === null &&
-            (error as NodeJS.ErrnoException).code !== 'EEXIST'
-            ? fileName
-            : undefined,
-          reservation,
-        );
-        throw error;
+        if (committed) return committed;
+        if (committed === null)
+          await this.formats.discard(
+            artifacts.map(({ storageKey }) => storageKey),
+          );
+        if (!(error instanceof VersionAllocationConflict)) throw error;
       }
     }
-    return types.map((type) => completed.get(type)!);
+    throw new ConflictException(
+      'Another generation published first. Resume generation to save a new version.',
+    );
   }
 
   private async readProject(projectId: string, companyId: string | null) {
@@ -625,30 +775,122 @@ export class GeneratorService {
     ]
       .filter(Boolean)
       .join('\n\n');
+    return this.saveDraft(
+      {
+        operationKey,
+        projectId,
+        type,
+        sourceSnapshotId: prepared.sourceSnapshotId,
+        templateVersion: plan.templateVersion,
+        regulatoryContentVersion: plan.regulatoryContentVersion,
+        modelId: this.llmService.modelId,
+        promptVersion: DOCUMENT_PROMPT_VERSION,
+        sections: JSON.parse(JSON.stringify(sections)) as Prisma.InputJsonValue,
+        evidence: [...evidence.values()],
+        markdown,
+      },
+      run,
+    );
+  }
+
+  private async stageManualDraft(
+    projectId: string,
+    type: GeneratedDocumentType,
+    operationKey: string,
+    base: VersionBase,
+    sectionId: string,
+    text: string,
+    actorId: string,
+    run?: GenerationRunControl,
+  ) {
+    const definition = getDocumentDefinition(type);
+    const original = this.requireSectionBase(base, definition, sectionId);
+    const source = base.sourceSnapshotId
+      ? await this.prisma.documentSourceSnapshot.findUnique({
+          where: { id: base.sourceSnapshotId, projectId },
+        })
+      : null;
+    if (!source || base.lifecycleStatus !== 'CURRENT')
+      throw new ConflictException('Open the current version to edit it.');
+    const input = source.content as unknown as PreparedInputs;
+    const section = original.sections.find(({ id }) => id === sectionId)!;
+    const edited: DocumentDraftSection = {
+      ...section,
+      generationStatus: 'EDITED',
+      reviewStatus: 'PENDING',
+      generatedAt: new Date().toISOString(),
+      editedById: actorId,
+      sourceSnapshotId: section.sourceSnapshotId ?? source.id,
+      modelId: undefined,
+      promptVersion: undefined,
+      claims: [
+        {
+          id: `${section.id}:1`,
+          text,
+          claimType: 'CUSTOMER_ASSERTION',
+          supportStatus: 'UNSUPPORTED',
+          requirementIds: [],
+          evidenceReferences: [],
+        },
+      ],
+    };
+    await run?.touch(this.prisma, 'GENERATING', source.id);
+    await run
+      ?.forDocument(type, {
+        sourceSnapshotId: edited.sourceSnapshotId ?? source.id,
+      })
+      .save(edited);
+    const sections = original.sections.map((item) =>
+      item.id === sectionId ? edited : item,
+    );
+    const cited = new Set(
+      sections.flatMap((item) =>
+        item.claims.flatMap((claim) =>
+          claim.evidenceReferences.map(evidenceKey),
+        ),
+      ),
+    );
+    const markup = this.llmService.renderDraft(
+      DOCUMENT_SPECS[type].mode,
+      input.regulatory,
+      sections,
+    );
+    return this.saveDraft(
+      {
+        operationKey,
+        projectId,
+        type,
+        sourceSnapshotId: source.id,
+        templateVersion: definition.version,
+        regulatoryContentVersion: input.readiness.documents.find(
+          (item) => item.documentType === type,
+        )?.regulatoryContentVersion,
+        modelId: 'human-edited',
+        promptVersion: 'human-edit-1',
+        sections: JSON.parse(JSON.stringify(sections)) as Prisma.InputJsonValue,
+        evidence: original.evidence.filter((item) =>
+          cited.has(evidenceKey(item)),
+        ),
+        markdown: [this.buildProvenanceNotice(), markup, input.evidenceAppendix]
+          .filter(Boolean)
+          .join('\n\n'),
+      },
+      run,
+    );
+  }
+
+  private saveDraft(
+    data: Prisma.DocumentGenerationDraftUncheckedCreateInput,
+    run?: GenerationRunControl,
+  ) {
+    const { projectId, operationKey, type } = data;
     return this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "Project" WHERE id = ${projectId} FOR UPDATE`;
       await run?.touch(tx);
       return (
         (await tx.documentGenerationDraft.findUnique({
           where: { operationKey, projectId, type },
-        })) ??
-        (await tx.documentGenerationDraft.create({
-          data: {
-            operationKey,
-            projectId,
-            type,
-            sourceSnapshotId: prepared.sourceSnapshotId,
-            templateVersion: plan.templateVersion,
-            regulatoryContentVersion: plan.regulatoryContentVersion,
-            modelId: this.llmService.modelId,
-            promptVersion: DOCUMENT_PROMPT_VERSION,
-            sections: JSON.parse(
-              JSON.stringify(sections),
-            ) as Prisma.InputJsonValue,
-            evidence: [...evidence.values()],
-            markdown,
-          },
-        }))
+        })) ?? (await tx.documentGenerationDraft.create({ data }))
       );
     });
   }
@@ -697,17 +939,11 @@ export class GeneratorService {
     });
   }
 
-  private async discardAttempt(
-    fileName: string | undefined,
+  private async releaseReservation(
     reservation: Awaited<
       ReturnType<MonetizationService['reserveDocumentsForProject']>
     >,
   ) {
-    if (fileName) {
-      await this.storage.remove(this.storageBucket, fileName).catch(() => {
-        this.logger.error('Could not remove an uncommitted document file.');
-      });
-    }
     await this.monetization
       .releaseDocumentReservation(reservation)
       .catch(() => {
@@ -744,9 +980,9 @@ export class GeneratorService {
     const now = new Date();
     for (const { name, artifacts } of sectionsWithArtifacts) {
       lines.push(
-        `### ${asMarkdownText(name)}`,
-        '| Citation | Artifact | Version | Recorded status | Checksum | Notes |',
-        '| --- | --- | --- | --- | --- | --- |',
+        `### ${asMarkdownText(name.replaceAll('_', ' ').replace(/^\w/, (letter) => letter.toUpperCase()))}`,
+        '| Evidence | Review | SHA-256 |',
+        '| --- | --- | --- |',
       );
       for (const artifact of artifacts) {
         const notes = [artifact.description, artifact.reviewComment]
@@ -759,7 +995,7 @@ export class GeneratorService {
               ? 'NOT YET VALID'
               : artifact.status;
         lines.push(
-          `| ${asMarkdownText(artifact.citationKey)} | ${asMarkdownText(artifact.originalName)} | v${artifact.version} | ${asMarkdownText(status)} | ${asMarkdownText(artifact.checksum)} | ${asMarkdownText(notes)} |`,
+          `| ${asMarkdownText(`${artifact.originalName} · ${artifact.citationKey} v${artifact.version}`)} | ${asMarkdownText([status, notes].filter(Boolean).join(' · '))} | ${asMarkdownText(artifact.checksum)} |`,
         );
       }
       lines.push('');

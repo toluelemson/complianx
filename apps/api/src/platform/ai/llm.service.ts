@@ -288,8 +288,10 @@ export class LlmService {
     ];
     if (mode === 'technical')
       draft.push(...this.renderClassification(regulatory));
-    for (const section of sections)
-      draft.push(...this.renderSection(section.title, section));
+    for (const [index, section] of sections.entries())
+      draft.push(
+        ...this.renderSection(`${index + 1}. ${section.title}`, section),
+      );
     return draft.join('\n');
   }
 

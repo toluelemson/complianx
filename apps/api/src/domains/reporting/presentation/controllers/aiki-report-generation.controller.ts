@@ -51,6 +51,9 @@ export class AikiReportGenerationController {
               companyId: run.companyId ?? undefined,
               regeneratedFromId: run.regeneratedFromId ?? undefined,
               sectionId: run.sectionId ?? undefined,
+              ...(run.replacementText
+                ? { replacementText: run.replacementText }
+                : {}),
               run: control,
             },
           ),
