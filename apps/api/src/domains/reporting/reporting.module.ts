@@ -5,7 +5,6 @@ import { AikiReportGenerationController } from './presentation/controllers/aiki-
 import { ReportGenerationQueueService } from './application/report-generation/report-generation-queue.service';
 import { AiSystemsModule } from '../ai-systems/ai-systems.module';
 import { LlmModule } from '../../platform/ai/llm.module';
-import { DocumentsModule } from '../evidence/documents.module';
 import { PdfModule } from '../../platform/pdf/pdf.module';
 import { MonetizationService } from '../subscriptions/application/monetization.service';
 import { FilesModule } from '../../platform/files/files.module';
@@ -20,7 +19,6 @@ import { AuditModule } from '../audit/audit.module';
   imports: [
     AiSystemsModule,
     LlmModule,
-    DocumentsModule,
     PdfModule,
     FilesModule,
     ReportingFoundationModule,

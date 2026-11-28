@@ -1,0 +1,89 @@
+# Document generation roadmap
+
+## Baseline audit
+
+Inspected `main` at [`aa60ebb`](https://github.com/toluelemson/complianx/tree/aa60ebb76cef6d3d83b42e8e084477fb4d4b85e3).
+
+| Finding | Baseline source |
+| --- | --- |
+| Preview and download share the same PDF endpoint. It regenerates known document types, updates the existing row, removes the previous file, and bypasses generation quota. | [Download and regeneration](https://github.com/toluelemson/complianx/blob/aa60ebb76cef6d3d83b42e8e084477fb4d4b85e3/apps/api/src/domains/evidence/application/documents/documents.service.ts#L158), [preview and download hook](../apps/web/src/domains/ai-systems/hooks/useProjectDocuments.ts) |
+| Generation already reserves quota and allocates a version in a transaction. Version allocation lacks a project lock and a uniqueness constraint. Approval accepts historical rows. | [Generator](../apps/api/src/domains/reporting/application/report-generation/generator.service.ts), [approval](../apps/api/src/domains/evidence/application/documents/documents.service.ts), [Prisma](../apps/api/prisma/schema.prisma) |
+| The technical report asks the LLM to determine risk level, casts parsed JSON to TypeScript types, and sets page and bullet targets. | [Baseline LLM generator](https://github.com/toluelemson/complianx/blob/aa60ebb76cef6d3d83b42e8e084477fb4d4b85e3/apps/api/src/platform/ai/llm.service.ts#L495) |
+| Deterministic classification already persists the category, rules, review state and applicable obligations. Generation reads obligations for generic readiness and merges sections and evidence metadata without the classification result. | [Classifier](../apps/api/src/domains/regulatory-frameworks/application/classification/eu-ai-act-classification.service.ts), [assessment persistence](../apps/api/src/domains/assessments/application/classification/assessments.service.ts), [merged inputs](../apps/api/src/domains/reporting/application/report-generation/merge-sections.ts) |
+| Evidence attachments have version, checksum, citation key and review state. Obligation linkage exists. Generation uses metadata, and no generation-time extraction or passage-level retrieval is wired in. | [Evidence linkage](../apps/api/src/domains/evidence/application/obligation-evidence/obligation-evidence.service.ts), [evidence appendix](../apps/api/src/domains/reporting/application/report-generation/generator.service.ts) |
+| User templates describe editable sections. Regulatory document structure lives in prompts, and readiness is generic. | [Templates](../apps/api/src/domains/regulatory-frameworks/application/templates.service.ts), [readiness](../apps/api/src/domains/reporting/application/readiness/readiness.service.ts) |
+| Markdown is the renderer input. The table of contents interpolates heading text. PDF rendering gives Chromium access to subresource requests. | [Composition](../apps/api/src/domains/reporting/application/report-generation/report-composition.service.ts), [renderer](../apps/api/src/domains/reporting/infrastructure/rendering/markdown-report-renderer.service.ts), [HTML template](../apps/api/src/domains/reporting/infrastructure/rendering/templates.ts), [PDF service](../apps/api/src/platform/pdf/pdf.service.ts) |
+| Document lists, preview, approval and audit exports already exist. Generation acknowledges queueing and refreshes the list on timers. | [Library](../apps/web/src/domains/ai-systems/pages/DocumentsPage.tsx), [preview](../apps/web/src/domains/evidence/components/DocumentPreviewModal.tsx), [workspace hook](../apps/web/src/domains/ai-systems/hooks/useProjectDocuments.ts), [audit export](../apps/api/src/domains/reporting/application/readiness-report/readiness-report.service.ts) |
+
+## Generation architecture
+
+The authenticated web client calls `POST /api/projects/:projectId/generate`. The API checks ownership and readiness and sends an operation to the private Aiki worker. Aiki persists the run in PostgreSQL and calls the authenticated internal API endpoint. The API composes the input, reserves quota, renders and stores the PDF, and persists the document version. The library fetches the saved version from the API.
+
+[Generation controller](../apps/api/src/domains/reporting/presentation/controllers/generator.controller.ts) · [Queue](../apps/api/src/domains/reporting/application/report-generation/report-generation-queue.service.ts) · [Worker task](../apps/worker/src/report-generation.workflow.ts) · [Callback](../apps/api/src/domains/reporting/presentation/controllers/aiki-report-generation.controller.ts)
+
+### Milestone 1 implementation
+
+1. The download and preview endpoint streams the file referenced by the requested document ID. A missing file returns HTTP 404. The documents ZIP also requires each referenced PDF to exist.
+2. `POST /api/projects/:projectId/generate/:documentId/regenerate` takes an optional operation ID. It verifies ownership and that the source version belongs to the project. The usual generation route, quota, and Aiki worker create a new draft using the current project inputs. Both submission routes return HTTP 202 with the run and operation IDs.
+3. Generation captures a project read snapshot, then commits the new draft and its quota increment under a project lock. A unique operation key handles replays. A unique version index and a partial index enforce distinct version numbers and one current version per project and type. Replaced versions remain in storage.
+4. Each new version references a content-addressed source snapshot and carries the PDF and Markdown checksums, template version, model, prompt version, and regeneration lineage. Database triggers protect version content and source snapshots. Audit events record generation, supersession, and review decisions.
+5. Only the current version can enter review or receive approval. Approval verifies the PDF checksum when available. Reviewers can reject a version under review and owners can archive a superseded version. Archived versions remain available for authorized downloads.
+6. The latest assessment and its deterministic classification supply the category, rationale, legal references, operator roles, applicable obligations, and review state. The report calls out missing or stale results. The public demo directs readers to complete an assessment for a classification.
+7. The model returns structured draft sections. Runtime validation checks types, allowed fields, limits, and references against the selected project. Each invalid section gets one correction attempt. The classification section uses the saved rationale directly. Generated claims carry an unverified label pending human review, with evidence metadata attached as leads for review.
+
+The source snapshot captures the inputs actually used by the generator. It contains customer data and requires tenant-scoped access. The document list exposes the snapshot identifier and checksums. The evidence content and semantic support required for claim review are tracked in Milestone 2.
+
+[Stored versions and review](../apps/api/src/domains/evidence/application/documents/documents.service.ts) · [Generation transaction](../apps/api/src/domains/reporting/application/report-generation/generator.service.ts) · [Regulatory context](../apps/api/src/domains/reporting/application/report-generation/document-regulatory-context.ts) · [Output validation](../apps/api/src/platform/ai/document-output.ts)
+
+## Requirements and verification
+
+| Milestone | Requirement | Status |
+| --- | --- | --- |
+| 1 | P0.1 Read-only downloads and explicit regeneration | VERIFIED |
+| 1 | P0.2 Immutable versions and audit history | VERIFIED |
+| 1 | P0.3 Authoritative classification and obligations | VERIFIED |
+| 1 | P0.4 Runtime validation and bounded retries | VERIFIED |
+| 1 | P0.5 Evidence-aware language and removal of arbitrary length targets | VERIFIED |
+| 2 | P0.6 Bounded evidence extraction | NOT_STARTED |
+| 2 | P0.7 Section-specific evidence retrieval | NOT_STARTED |
+| 2 | P0.8 Claim-level support and review | NOT_STARTED |
+| 2 | P0.9 Research-backed traceability | NOT_STARTED |
+| 3 | P1.1 Versioned Annex IV templates | NOT_STARTED |
+| 3 | P1.2 Document-specific readiness | NOT_STARTED |
+| 3 | P1.3 Canonical structured sections | NOT_STARTED |
+| 4 | P1.4 Durable generation pipeline | NOT_STARTED |
+| 4 | P1.5 Section retries, progress, cancellation and usage | NOT_STARTED |
+| 4 | P1.6 Selective regeneration and comparison | NOT_STARTED |
+| 4 | P1.7 Document framework metadata and type validation | IMPLEMENTED |
+| 4 | P1.8 HTML and PDF rendering security | NOT_STARTED |
+| 5 | P2.1 PDF layout and metadata | NOT_STARTED |
+| 5 | P2.2 DOCX renderer | NOT_STARTED |
+| 5 | P2.3 Version-specific audit exports | NOT_STARTED |
+| 5 | P2.4 Document workspace | NOT_STARTED |
+| 5 | P2.5 Evidence citation inspection | NOT_STARTED |
+
+## Regulatory and evidence model
+
+Article 11 ties the applicable technical documentation requirements for high-risk AI systems to Annex IV. Template work must map individual sub-requirements and their applicability to the regulatory pack, including provisions for simplified documentation where applicable. Human reviewers determine how the record can be relied on. [Regulation (EU) 2024/1689, consolidated text](https://eur-lex.europa.eu/eli/reg/2024/1689) · [European Commission Annex IV](https://ai-act-service-desk.ec.europa.eu/en/ai-act/annex-4)
+
+Map the research traceability model onto `Project`, `SystemAsset`, `RequirementAsset`, `AiSystemObligation`, the obligation catalogue, `DocumentationItem`, `ObligationEvidence`, `SectionArtifact`, and `AssessmentRequirementRow`. The conceptual model informs those relationships. The regulatory pack and review workflow govern applicable requirements and review decisions. [Published paper](https://link.springer.com/chapter/10.1007/978-3-032-38498-0_10) · [Research repository](https://github.com/euaiact-model/trustworthiness-model)
+
+## Migration and rollback
+
+1. Take a matched backup of PostgreSQL and document storage. Validate the release on a restored copy and capture sample file checksums.
+2. Pause document generation and download traffic while applying `pnpm --filter api exec prisma migrate deploy` and switching the API to the release. Deploy the matching web and Aiki worker builds. Give previously queued jobs time to finish before replacing the worker.
+3. The migration keeps stored file references and disambiguates duplicate legacy version numbers within each project and type. The newest current record is selected when old data contains several current records. New generations populate the added provenance fields. Legacy content without a recorded checksum or snapshot retains unknown provenance.
+4. Verify a current PDF, a historical PDF, an explicit regeneration, and the resulting draft in the document library. Confirm that repeated reads return the same checksums and that approval and generation events identify the exact version.
+5. Roll back the API to a build with the read-only PDF handler. Keep the additive migration and immutability triggers applied. If an earlier API must be restored, suspend document download, preview, and generation during that rollback. Restore the matching database and storage backup together when data restoration is required.
+
+[Migration](../apps/api/prisma/migrations/20261128140000_immutable_document_versions/migration.sql) · [Populated migration test](../apps/api/test/compliance/migrate-populated.sh)
+
+## Milestone 1 verification
+
+- `pnpm verify` passed with 193 API tests and 79 web tests. Lint reported 397 API warnings and 56 web warnings, with zero errors.
+- The explicit API and web TypeScript checks and Prisma validation passed. The populated migration fixture retained both document filenames and assigned distinct versions.
+- All 18 PostgreSQL integration tests passed. The document tests passed three additional runs covering document and quota concurrency. They verified identical approved PDF checksums after source edits and regeneration, tenant isolation, and missing-file errors.
+- All 12 HTTP end-to-end tests passed using a 30-second per-test limit. The regeneration test verified project scoping and unchanged stored PDF bytes across repeat downloads. All 11 Chromium runs passed, including fixture login.
+- Language-model responses and PDF bytes in the new generation tests were local fixtures. Live-provider execution remains a release check. Evidence passage extraction and semantic claim support belong to Milestone 2.
+
+[Unit tests](../apps/api/src/platform/ai/llm.service.spec.ts) · [PostgreSQL integration tests](../apps/api/test/compliance/documents.integration-spec.ts) · [HTTP tests](../apps/api/test/app.e2e-spec.ts) · [Web regeneration test](../apps/web/src/domains/ai-systems/pages/ProjectPage.test.tsx)

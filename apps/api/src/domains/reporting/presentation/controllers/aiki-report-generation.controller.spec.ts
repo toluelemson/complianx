@@ -11,6 +11,8 @@ describe('AikiReportGenerationController', () => {
     userId: 'user-1',
     documentTypes: ['model_card'],
     operationId: 'operation-1',
+    companyId: 'company-1',
+    regeneratedFromId: 'version-1',
   };
   const generator = { generate: jest.fn() };
 
@@ -51,16 +53,20 @@ describe('AikiReportGenerationController', () => {
   );
 
   it('passes the job to the generator when the worker is authenticated', async () => {
-    await controller(workerUrl, serviceToken).generate(
-      `Bearer ${serviceToken}`,
-      job,
-    );
+    generator.generate.mockResolvedValue([{ id: 'version-2' }]);
+    await expect(
+      controller(workerUrl, serviceToken).generate(
+        `Bearer ${serviceToken}`,
+        job,
+      ),
+    ).resolves.toEqual({ documentIds: ['version-2'] });
 
     expect(generator.generate).toHaveBeenCalledWith(
       job.projectId,
       job.userId,
       job.documentTypes,
       job.operationId,
+      { companyId: job.companyId, regeneratedFromId: job.regeneratedFromId },
     );
   });
 });

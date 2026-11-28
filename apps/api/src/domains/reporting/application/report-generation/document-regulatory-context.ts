@@ -1,0 +1,197 @@
+import { Prisma } from '@prisma/client';
+import type { DocumentRegulatoryContext } from '../../../../platform/ai/document-output';
+import {
+  assessmentReassessmentReasons,
+  materialAssessmentAuditFilter,
+} from '../../../ai-systems/application/projects/workflow-freshness';
+
+export const reportProjectSelect = {
+  id: true,
+  name: true,
+  industry: true,
+  description: true,
+  businessPurpose: true,
+  intendedUse: true,
+  intendedUsers: true,
+  affectedPersons: true,
+  deploymentGeography: true,
+  lifecycleStage: true,
+  operatorRoles: true,
+  company: { select: { name: true } },
+  sections: {
+    orderBy: [{ name: 'asc' }, { id: 'asc' }],
+    select: {
+      id: true,
+      name: true,
+      content: true,
+      updatedAt: true,
+      artifacts: {
+        orderBy: [{ version: 'asc' }, { id: 'asc' }],
+        select: {
+          id: true,
+          projectId: true,
+          originalName: true,
+          description: true,
+          createdAt: true,
+          status: true,
+          version: true,
+          checksum: true,
+          citationKey: true,
+          reviewComment: true,
+          reviewedAt: true,
+          reviewedById: true,
+          validFrom: true,
+          expiresAt: true,
+        },
+      },
+    },
+  },
+  assessments: {
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    take: 1,
+    select: {
+      id: true,
+      versionNumber: true,
+      packVersion: {
+        select: {
+          version: true,
+          ruleSetVersion: true,
+          status: true,
+          supersededById: true,
+        },
+      },
+      classifications: {
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 1,
+        select: {
+          id: true,
+          createdAt: true,
+          category: true,
+          reasoningTrace: true,
+          legalReferences: true,
+          missingInformation: true,
+          ambiguityFlags: true,
+          resultSnapshot: true,
+          regulatoryContentVersion: true,
+          ruleSetVersion: true,
+          reviewStatus: true,
+          humanOverride: true,
+        },
+      },
+    },
+  },
+  obligations: {
+    orderBy: { id: 'asc' },
+    select: {
+      id: true,
+      classificationResultId: true,
+      applicabilityReason: true,
+      status: true,
+      approvalState: true,
+      obligation: { select: { title: true, legalReference: true } },
+      _count: { select: { evidence: true } },
+    },
+  },
+  auditEvents: {
+    where: { OR: materialAssessmentAuditFilter },
+    orderBy: { createdAt: 'desc' },
+    take: 1,
+    select: { createdAt: true },
+  },
+} satisfies Prisma.ProjectSelect;
+
+type ReportProject = Prisma.ProjectGetPayload<{
+  select: typeof reportProjectSelect;
+}>;
+
+function asObject(value: Prisma.JsonValue | undefined) {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value
+    : undefined;
+}
+
+function textEntries(value: Prisma.JsonValue | undefined): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(
+    (entry): entry is string =>
+      typeof entry === 'string' && Boolean(entry.trim()),
+  );
+}
+
+export function currentReportObligations(project: ReportProject) {
+  const classificationId = project.assessments[0]?.classifications[0]?.id;
+  return project.obligations.filter(
+    ({ classificationResultId }) =>
+      !classificationResultId || classificationResultId === classificationId,
+  );
+}
+
+export function resolveDocumentRegulatoryContext(
+  project: ReportProject,
+): DocumentRegulatoryContext {
+  const assessment = project.assessments[0];
+  const classification = assessment?.classifications[0];
+  const snapshot = asObject(classification?.resultSnapshot);
+  const roles = textEntries(snapshot?.operator_roles);
+  const reviewIssues = assessmentReassessmentReasons(
+    assessment,
+    project.auditEvents[0]?.createdAt,
+  );
+  const rationale = Array.isArray(classification?.reasoningTrace)
+    ? classification.reasoningTrace.flatMap((record) => {
+        const summary = asObject(record)?.summary;
+        return typeof summary === 'string' && summary.trim() ? [summary] : [];
+      })
+    : [];
+  const overrideReason = asObject(classification?.humanOverride)?.reason;
+  if (typeof overrideReason === 'string' && overrideReason.trim()) {
+    rationale.push(`Human override reason: ${overrideReason}`);
+  }
+  if (classification?.reviewStatus === 'PENDING') {
+    reviewIssues.push('The recorded classification awaits human review.');
+  }
+  if (
+    Array.isArray(classification?.ambiguityFlags) &&
+    classification.ambiguityFlags.length
+  ) {
+    reviewIssues.push('The classification has unresolved ambiguity flags.');
+  }
+  const obligations = currentReportObligations(project).map((entry) => ({
+    id: entry.id,
+    title: entry.obligation.title,
+    legalReference: entry.obligation.legalReference,
+    applicabilityReason: entry.applicabilityReason,
+    approvalState: entry.approvalState,
+    status: entry.status,
+  }));
+  return {
+    assessmentId: assessment?.id ?? null,
+    classificationId: classification?.id ?? null,
+    assessmentVersion: assessment?.versionNumber ?? null,
+    category: classification?.category ?? null,
+    reviewStatus: classification?.reviewStatus ?? null,
+    regulatoryContentVersion:
+      classification?.regulatoryContentVersion ??
+      assessment?.packVersion.version ??
+      null,
+    ruleSetVersion:
+      classification?.ruleSetVersion ??
+      assessment?.packVersion.ruleSetVersion ??
+      null,
+    operatorRoles: roles.length ? roles : textEntries(project.operatorRoles),
+    rationale,
+    legalReferences: [
+      ...new Set([
+        ...textEntries(classification?.legalReferences),
+        ...obligations.flatMap(({ legalReference }) =>
+          legalReference ? [legalReference] : [],
+        ),
+      ]),
+    ],
+    missingInformation: classification
+      ? textEntries(classification.missingInformation)
+      : ['Complete the deterministic regulatory assessment.'],
+    reviewIssues,
+    obligations,
+  };
+}

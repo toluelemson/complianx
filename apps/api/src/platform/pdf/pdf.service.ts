@@ -24,7 +24,8 @@ export class PdfService {
           left: '1in',
         },
       });
-      await writeFile(filePath, buffer);
+      await writeFile(filePath, buffer, { flag: 'wx' });
+      return buffer;
     } finally {
       await browser.close();
     }

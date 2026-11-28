@@ -11,6 +11,8 @@ import type {
 } from '@complianx/contracts/ai-systems';
 import {
   approveDocument,
+  submitDocumentReview,
+  rejectDocument,
   getProject,
   getProjectDocuments,
   getProjectWorkflowSummary,
@@ -83,6 +85,30 @@ export default function CompliancePackagePage() {
       toast.success('Document approved by a human reviewer');
     },
     onError: () => toast.error('Unable to approve document'),
+  });
+
+  const documentReviewMutation = useMutation({
+    mutationFn: ({
+      documentId,
+      action,
+    }: {
+      documentId: string;
+      action: 'submit' | 'reject';
+    }) =>
+      action === 'submit'
+        ? submitDocumentReview(documentId)
+        : rejectDocument(documentId),
+    onSuccess: (document) => {
+      void queryClient.invalidateQueries({
+        queryKey: ['documents', projectId, activeCompanyId],
+      });
+      toast.success(
+        document.approvalState === 'REJECTED'
+          ? 'Document rejected'
+          : 'Document submitted for review',
+      );
+    },
+    onError: () => toast.error('Unable to update document review'),
   });
 
   const canCreate =
@@ -248,7 +274,43 @@ export default function CompliancePackagePage() {
                   <span className="text-xs text-slate-400">
                     {new Date(document.createdAt).toLocaleDateString()}
                   </span>
-                  {document.approvalState !== 'APPROVED' &&
+                  {(document.lifecycleStatus ?? 'CURRENT') === 'CURRENT' &&
+                  (document.approvalState ?? 'DRAFT') === 'DRAFT' &&
+                  projectQuery.data?.viewerRole === 'OWNER' ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        documentReviewMutation.mutate({
+                          documentId: document.id,
+                          action: 'submit',
+                        })
+                      }
+                      disabled={documentReviewMutation.isPending}
+                      className="hz-button hz-button--outline"
+                    >
+                      Submit for review
+                    </button>
+                  ) : null}
+                  {(document.lifecycleStatus ?? 'CURRENT') === 'CURRENT' &&
+                  document.approvalState === 'IN_REVIEW' &&
+                  canApproveDocuments ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        documentReviewMutation.mutate({
+                          documentId: document.id,
+                          action: 'reject',
+                        })
+                      }
+                      disabled={documentReviewMutation.isPending}
+                      className="hz-button hz-button--outline"
+                    >
+                      Reject document
+                    </button>
+                  ) : null}
+                  {(document.lifecycleStatus ?? 'CURRENT') === 'CURRENT' &&
+                  (document.approvalState ?? 'DRAFT') !== 'APPROVED' &&
+                  document.approvalState !== 'REJECTED' &&
                   canApproveDocuments ? (
                     <button
                       type="button"

@@ -1,56 +1,24 @@
 import {
-  BadRequestException,
+  ConflictException,
   ForbiddenException,
   Inject,
   Injectable,
   NotFoundException,
   StreamableFile,
 } from '@nestjs/common';
-import type {
-  DocumentItem,
-  GenerationReadiness,
-} from '@complianx/contracts/ai-systems';
+import type { DocumentItem } from '@complianx/contracts/ai-systems';
+import { basename } from 'node:path';
+import { createHash } from 'node:crypto';
+import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../../platform/database/prisma.service';
 import { ProjectsService } from '../../../ai-systems/application/projects/projects.service';
 import * as archiver from 'archiver';
 import { PassThrough } from 'stream';
-import { LlmService } from '../../../../platform/ai/llm.service';
-import { PdfService } from '../../../../platform/pdf/pdf.service';
-import { ReadinessService } from '../../../reporting/application/readiness/readiness.service';
-import { ReportCompositionService } from '../../../reporting/application/report-generation/report-composition.service';
 import { AuditService } from '../../../audit/application/audit.service';
 import {
   FILE_STORAGE,
   type FileStorage,
 } from '../../../../platform/files/file-storage.port';
-
-type GenerationMode = Parameters<LlmService['generate']>[0];
-
-const DOCUMENT_SPECS: Record<
-  string,
-  { label: string; mode: GenerationMode; framework?: string }
-> = {
-  technical_doc: {
-    label: 'EU AI Act Technical Documentation',
-    mode: 'technical',
-    framework: 'EU AI Act',
-  },
-  model_card: {
-    label: 'Model Card',
-    mode: 'model_card',
-    framework: 'Model Card',
-  },
-  risk_assessment: {
-    label: 'Risk Assessment',
-    mode: 'risk',
-    framework: 'Risk',
-  },
-  nist_rmf_profile: {
-    label: 'NIST AI RMF Profile',
-    mode: 'nist_rmf',
-    framework: 'NIST AI RMF',
-  },
-};
 
 @Injectable()
 export class DocumentsService {
@@ -59,10 +27,6 @@ export class DocumentsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly projectsService: ProjectsService,
-    private readonly llmService: LlmService,
-    private readonly pdfService: PdfService,
-    private readonly readinessService: ReadinessService,
-    private readonly composition: ReportCompositionService,
     @Inject(FILE_STORAGE) private readonly storage: FileStorage,
     private readonly audit: AuditService,
   ) {}
@@ -94,60 +58,144 @@ export class DocumentsService {
           approvalState: document.approvalState,
           lifecycleStatus: document.lifecycleStatus,
           provenanceStatus: document.provenanceStatus,
+          templateVersion: document.templateVersion,
+          operationId: document.operationId,
+          sourceSnapshotId: document.sourceSnapshotId,
+          contentChecksum: document.contentChecksum,
+          fileChecksum: document.fileChecksum,
+          modelId: document.modelId,
+          promptVersion: document.promptVersion,
+          regeneratedFromId: document.regeneratedFromId,
+          approvedById: document.approvedById,
+          approvedAt: document.approvedAt?.toISOString() ?? null,
           createdAt: document.createdAt.toISOString(),
         })),
       );
   }
 
-  async createRecord(projectId: string, type: string, fileName: string) {
-    return this.prisma.document.create({
-      data: {
-        type,
-        url: fileName,
-        projectId,
-      },
-    });
+  approve(id: string, userId: string, companyId: string) {
+    return this.transition(id, userId, companyId, 'APPROVED');
   }
 
-  async approve(id: string, userId: string, companyId: string) {
-    const document = await this.prisma.document.findUnique({
-      where: { id },
-      include: { project: true },
-    });
+  submitReview(id: string, userId: string, companyId: string) {
+    return this.transition(id, userId, companyId, 'IN_REVIEW');
+  }
+
+  reject(id: string, userId: string, companyId: string) {
+    return this.transition(id, userId, companyId, 'REJECTED');
+  }
+
+  archive(id: string, userId: string, companyId: string) {
+    return this.transition(id, userId, companyId, 'ARCHIVED');
+  }
+
+  private async transition(
+    id: string,
+    userId: string,
+    companyId: string,
+    action: 'APPROVED' | 'IN_REVIEW' | 'REJECTED' | 'ARCHIVED',
+  ) {
+    const document = await this.prisma.document.findUnique({ where: { id } });
     if (!document) throw new NotFoundException('Document not found');
-    const access = await this.projectsService.assertAccess(
-      document.projectId,
-      userId,
-      companyId,
-      {
-        allowOwner: false,
-        allowReviewer: true,
-        allowApprover: true,
-        allowAdministrator: true,
-      },
-    );
-    if (
-      !['REVIEWER', 'APPROVER'].includes(access.accessRole) &&
-      access.membershipRole !== 'ADMIN'
-    )
-      throw new ForbiddenException(
-        'Only an assigned reviewer or approver may approve documents',
+    if (action === 'IN_REVIEW' || action === 'ARCHIVED') {
+      await this.projectsService.assertOwnership(
+        document.projectId,
+        userId,
+        companyId,
       );
+    } else {
+      const access = await this.projectsService.assertAccess(
+        document.projectId,
+        userId,
+        companyId,
+        {
+          allowOwner: false,
+          allowReviewer: true,
+          allowApprover: true,
+          allowAdministrator: true,
+        },
+      );
+      if (
+        !['REVIEWER', 'APPROVER'].includes(access.accessRole) &&
+        access.membershipRole !== 'ADMIN'
+      ) {
+        throw new ForbiddenException(
+          'Only an assigned reviewer or approver may decide document reviews',
+        );
+      }
+    }
+
+    if (action === 'APPROVED' && document.lifecycleStatus === 'CURRENT') {
+      this.requireStoredFile(document.url);
+      if (document.fileChecksum) {
+        const hash = createHash('sha256');
+        for await (const chunk of this.storage.createReadStream(
+          this.storageBucket,
+          document.url,
+        )) {
+          hash.update(chunk as Buffer);
+        }
+        if (hash.digest('hex') !== document.fileChecksum) {
+          throw new ConflictException(
+            'Stored document checksum does not match this version',
+          );
+        }
+      }
+    }
     return this.prisma.$transaction(async (tx) => {
-      const updated = await tx.document.update({
-        where: { id },
-        data: { approvalState: 'APPROVED' },
-      });
+      await tx.$queryRaw`SELECT id FROM "Project" WHERE id = ${document.projectId} FOR UPDATE`;
+      const current = await tx.document.findUnique({ where: { id } });
+      if (!current) throw new NotFoundException('Document not found');
+
+      let data: Prisma.DocumentUpdateInput;
+      if (action === 'ARCHIVED') {
+        if (current.lifecycleStatus === 'ARCHIVED') return current;
+        if (current.lifecycleStatus !== 'SUPERSEDED') {
+          throw new ConflictException(
+            'Only superseded versions can be archived',
+          );
+        }
+        data = { lifecycleStatus: 'ARCHIVED' };
+      } else {
+        if (current.lifecycleStatus !== 'CURRENT') {
+          throw new ConflictException('Only current versions can be reviewed');
+        }
+        if (current.approvalState === action) return current;
+        const canTransition =
+          (current.approvalState === 'DRAFT' &&
+            ['IN_REVIEW', 'APPROVED'].includes(action)) ||
+          (current.approvalState === 'IN_REVIEW' &&
+            ['APPROVED', 'REJECTED'].includes(action));
+        if (!canTransition) {
+          throw new ConflictException(
+            'This document version cannot transition to the requested review state',
+          );
+        }
+        data = {
+          approvalState: action,
+          ...(action === 'APPROVED'
+            ? { approvedById: userId, approvedAt: new Date() }
+            : {}),
+        };
+      }
+
+      const updated = await tx.document.update({ where: { id }, data });
       await this.audit.record(
         {
           companyId,
-          projectId: document.projectId,
+          projectId: current.projectId,
           actorId: userId,
           entityType: 'Document',
           entityId: id,
-          action: 'APPROVED',
-          beforeSnapshot: { approvalState: document.approvalState },
-          afterSnapshot: { approvalState: updated.approvalState },
+          action,
+          beforeSnapshot: {
+            approvalState: current.approvalState,
+            lifecycleStatus: current.lifecycleStatus,
+          },
+          afterSnapshot: {
+            approvalState: updated.approvalState,
+            lifecycleStatus: updated.lifecycleStatus,
+          },
         },
         tx,
       );
@@ -158,7 +206,6 @@ export class DocumentsService {
   async getDocumentForDownload(id: string, userId: string, companyId: string) {
     const doc = await this.prisma.document.findUnique({
       where: { id },
-      include: { project: true },
     });
     if (!doc) {
       throw new NotFoundException('Document not found');
@@ -169,18 +216,11 @@ export class DocumentsService {
       allowApprover: true,
       allowCompanyMember: true,
     });
-    const fileName = await this.regenerateDocument(
-      doc.id,
-      doc.projectId,
-      doc.type,
-    );
-    if (!this.storage.exists(this.storageBucket, fileName)) {
-      throw new NotFoundException('File missing from storage');
-    }
+    this.requireStoredFile(doc.url);
     return new StreamableFile(
-      this.storage.createReadStream(this.storageBucket, fileName),
+      this.storage.createReadStream(this.storageBucket, doc.url),
       {
-        disposition: `attachment; filename="${doc.type}.pdf"`,
+        disposition: `attachment; filename="${doc.type.replace(/[^A-Za-z0-9_-]/g, '_')}-v${doc.version}.pdf"`,
         type: 'application/pdf',
       },
     );
@@ -272,6 +312,7 @@ export class DocumentsService {
       },
     });
     if (!project) throw new NotFoundException('Project not found');
+    for (const doc of docs) this.requireStoredFile(doc.url);
     const archiveStream = archiver('zip', { zlib: { level: 9 } });
     const passThrough = new PassThrough();
     archiveStream.pipe(passThrough);
@@ -338,134 +379,30 @@ export class DocumentsService {
       { name: 'manifest.json' },
     );
 
-    await Promise.all(
-      docs.map(async (doc) => {
-        const filePath = this.storage.resolve(this.storageBucket, doc.url);
-        if (this.storage.exists(this.storageBucket, doc.url)) {
-          archiveStream.file(filePath, {
-            name: `${doc.type}-${doc.id}.pdf`,
-          });
-        }
-      }),
-    );
+    for (const doc of docs) {
+      archiveStream.file(this.storage.resolve(this.storageBucket, doc.url), {
+        name: `${doc.type.replace(/[^A-Za-z0-9_-]/g, '_')}-${doc.id}.pdf`,
+      });
+    }
 
-    archiveStream.finalize();
+    archiveStream.on('error', (error) => passThrough.destroy(error));
+    archiveStream.on('warning', (error) => passThrough.destroy(error));
+    void archiveStream
+      .finalize()
+      .catch((error: Error) => passThrough.destroy(error));
     return new StreamableFile(passThrough, {
       disposition: `attachment; filename="project-${projectId}-documents.zip"`,
       type: 'application/zip',
     });
   }
 
-  private async regenerateDocument(
-    documentId: string,
-    projectId: string,
-    type: string,
-  ) {
-    const spec = DOCUMENT_SPECS[type];
-    if (!spec) {
-      const existing = await this.prisma.document.findUnique({
-        where: { id: documentId },
-      });
-      if (!existing) {
-        throw new NotFoundException('Document not found');
-      }
-      return existing.url;
+  private requireStoredFile(fileName: string) {
+    if (
+      !fileName ||
+      basename(fileName) !== fileName ||
+      !this.storage.exists(this.storageBucket, fileName)
+    ) {
+      throw new NotFoundException('File missing from storage');
     }
-
-    const sections = await (this.prisma as any).section.findMany({
-      where: { projectId },
-      include: {
-        artifacts: {
-          select: {
-            id: true,
-            originalName: true,
-            description: true,
-            createdAt: true,
-            status: true,
-            version: true,
-            checksum: true,
-            citationKey: true,
-            reviewComment: true,
-            reviewedAt: true,
-          },
-          orderBy: { version: 'asc' },
-        },
-      } as any,
-    });
-
-    const readiness = this.readinessService.assess(sections);
-    if (readiness.status === 'insufficient') {
-      throw new BadRequestException({
-        message:
-          'Document regeneration is blocked until the missing critical project information is completed.',
-        code: 'READINESS_BLOCKED',
-        readiness,
-      });
-    }
-
-    const merged = this.composition.mergeSections(sections);
-    const markdown = await this.llmService.generate(spec.mode, merged);
-    const finalMarkdown =
-      readiness.status === 'partial'
-        ? `${this.buildReadinessNotice(readiness)}\n\n${markdown}`
-        : markdown;
-    const html = this.composition.renderHtml(spec.label, finalMarkdown);
-    const fileName = `${projectId}-${type}-${Date.now()}.pdf`;
-    const filePath = this.storage.resolve(this.storageBucket, fileName);
-
-    await this.storage.ensure(this.storageBucket);
-    await this.pdfService.htmlToPdf(html, filePath);
-
-    const previous = await this.prisma.document.findUnique({
-      where: { id: documentId },
-    });
-
-    await this.prisma.document.update({
-      where: { id: documentId },
-      data: { url: fileName },
-    });
-
-    if (previous?.url) {
-      if (
-        previous.url !== fileName &&
-        this.storage.exists(this.storageBucket, previous.url)
-      ) {
-        await this.storage
-          .remove(this.storageBucket, previous.url)
-          .catch(() => undefined);
-      }
-    }
-
-    return fileName;
-  }
-
-  private buildReadinessNotice(readiness: {
-    score: GenerationReadiness['score'];
-    summary: GenerationReadiness['summary'];
-    missingCriticalFields: GenerationReadiness['missingCriticalFields'];
-    weakSections: GenerationReadiness['weakSections'];
-  }) {
-    const lines = [
-      '## Readiness Notice',
-      '',
-      `- **Readiness score:** ${readiness.score}%`,
-      `- **Summary:** ${readiness.summary}`,
-      `- **Missing critical fields:** ${
-        readiness.missingCriticalFields.length
-          ? readiness.missingCriticalFields.join('; ')
-          : 'None flagged'
-      }`,
-      `- **Weak sections:** ${
-        readiness.weakSections.length
-          ? readiness.weakSections.join('; ')
-          : 'None flagged'
-      }`,
-      '',
-      '> This regenerated document should be treated as a draft until the missing inputs and evidence are completed.',
-      '',
-      '---',
-      '',
-    ];
-    return lines.join('\n');
   }
 }

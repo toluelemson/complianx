@@ -4,17 +4,14 @@ import {
   ForbiddenException,
   Headers,
   Post,
+  UnprocessableEntityException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { timingSafeEqual } from 'node:crypto';
 import { GeneratorService } from '../../application/report-generation/generator.service';
 
-type ReportGenerationJob = {
-  projectId?: string;
-  userId?: string;
-  documentTypes?: string[];
-  operationId?: string;
-};
+import type { ReportGenerationJob } from '../../application/report-generation/report-generation-queue.service';
+import { LlmDocumentOutputError } from '../../../../platform/ai/document-output';
 
 @Controller('internal/aiki')
 export class AikiReportGenerationController {
@@ -38,12 +35,24 @@ export class AikiReportGenerationController {
     if (!job.projectId || !job.userId || !job.operationId) {
       throw new ForbiddenException();
     }
-    return this.generator.generate(
-      job.projectId,
-      job.userId,
-      Array.isArray(job.documentTypes) ? job.documentTypes : undefined,
-      job.operationId,
-    );
+    try {
+      const documents = await this.generator.generate(
+        job.projectId,
+        job.userId,
+        job.documentTypes,
+        job.operationId,
+        { companyId: job.companyId, regeneratedFromId: job.regeneratedFromId },
+      );
+      return { documentIds: documents.map(({ id }) => id) };
+    } catch (error) {
+      if (error instanceof LlmDocumentOutputError) {
+        throw new UnprocessableEntityException({
+          code: 'INVALID_DOCUMENT_OUTPUT',
+          message: error.message,
+        });
+      }
+      throw error;
+    }
   }
 }
 

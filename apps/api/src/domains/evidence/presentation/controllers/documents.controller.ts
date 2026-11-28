@@ -47,6 +47,33 @@ export class DocumentsController {
     );
   }
 
+  @Patch('documents/:id/submit-review')
+  submitReview(@Param('id') id: string, @Req() req: AuthenticatedRequest) {
+    return this.documentsService.submitReview(
+      id,
+      req.user.userId,
+      this.resolveCompanyId(req),
+    );
+  }
+
+  @Patch('documents/:id/reject')
+  reject(@Param('id') id: string, @Req() req: AuthenticatedRequest) {
+    return this.documentsService.reject(
+      id,
+      req.user.userId,
+      this.resolveCompanyId(req),
+    );
+  }
+
+  @Patch('documents/:id/archive')
+  archive(@Param('id') id: string, @Req() req: AuthenticatedRequest) {
+    return this.documentsService.archive(
+      id,
+      req.user.userId,
+      this.resolveCompanyId(req),
+    );
+  }
+
   @Get('projects/:projectId/documents.zip')
   zip(@Param('projectId') projectId: string, @Req() req: AuthenticatedRequest) {
     const companyId = this.resolveCompanyId(req);

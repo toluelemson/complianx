@@ -883,6 +883,31 @@ export async function generateProjectDocuments(
   return data;
 }
 
+export async function regenerateProjectDocument(
+  projectId: string,
+  documentId: string,
+) {
+  const { data } = await api.post<{ runId: string; operationId: string }>(
+    `/projects/${projectId}/generate/${documentId}/regenerate`,
+    {},
+  );
+  return data;
+}
+
+export async function submitDocumentReview(documentId: string) {
+  const { data } = await api.patch<DocumentItem>(
+    `/documents/${documentId}/submit-review`,
+  );
+  return data;
+}
+
+export async function rejectDocument(documentId: string) {
+  const { data } = await api.patch<DocumentItem>(
+    `/documents/${documentId}/reject`,
+  );
+  return data;
+}
+
 export type CompliancePackageRecord = {
   id: string;
   projectId: string;

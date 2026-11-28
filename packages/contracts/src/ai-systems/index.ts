@@ -206,9 +206,19 @@ export type DocumentItem = {
   version?: number;
   frameworkKey?: string;
   regulatoryContentVersion?: string | null;
-  approvalState?: 'DRAFT' | 'APPROVED';
-  lifecycleStatus?: 'CURRENT' | 'SUPERSEDED' | 'FAILED';
+  approvalState?: 'DRAFT' | 'IN_REVIEW' | 'APPROVED' | 'REJECTED';
+  lifecycleStatus?: 'CURRENT' | 'SUPERSEDED' | 'ARCHIVED' | 'FAILED';
   provenanceStatus?: 'COMPLETE' | 'PARTIAL' | 'UNVERIFIED';
+  templateVersion?: string | null;
+  operationId?: string | null;
+  sourceSnapshotId?: string | null;
+  contentChecksum?: string | null;
+  fileChecksum?: string | null;
+  modelId?: string | null;
+  promptVersion?: string | null;
+  regeneratedFromId?: string | null;
+  approvedById?: string | null;
+  approvedAt?: string | null;
   createdAt: string;
 };
 

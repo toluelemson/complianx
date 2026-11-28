@@ -12,7 +12,9 @@ import { trackMarketingEvent } from '@/platform/analytics/marketing';
 type DocumentWithProject = ProjectListItem['documents'][number] & {
   project: ProjectListItem;
 };
-type DocumentStatus = 'APPROVED' | 'DRAFT' | 'SUPERSEDED' | 'FAILED';
+type DocumentStatus =
+  | Exclude<NonNullable<DocumentWithProject['lifecycleStatus']>, 'CURRENT'>
+  | NonNullable<DocumentWithProject['approvalState']>;
 
 const DOCUMENT_STATUS_OPTIONS: Array<{
   value: DocumentStatus;
@@ -20,7 +22,10 @@ const DOCUMENT_STATUS_OPTIONS: Array<{
 }> = [
   { value: 'APPROVED', label: 'Ready' },
   { value: 'DRAFT', label: 'Draft' },
+  { value: 'IN_REVIEW', label: 'In review' },
+  { value: 'REJECTED', label: 'Rejected' },
   { value: 'SUPERSEDED', label: 'Older version' },
+  { value: 'ARCHIVED', label: 'Archived' },
   { value: 'FAILED', label: 'Needs attention' },
 ];
 
@@ -53,8 +58,10 @@ export default function DocumentsPage() {
       documents.reduce(
         (counts, document) => {
           const status = document.lifecycleStatus ?? 'CURRENT';
-          if (status === 'FAILED') counts.failed += 1;
-          else if (status === 'SUPERSEDED') counts.superseded += 1;
+          if (status === 'FAILED' || document.approvalState === 'REJECTED')
+            counts.failed += 1;
+          else if (status === 'SUPERSEDED' || status === 'ARCHIVED')
+            counts.superseded += 1;
           else if (document.approvalState === 'APPROVED') counts.approved += 1;
           else counts.draft += 1;
           return counts;
@@ -78,14 +85,18 @@ export default function DocumentsPage() {
     });
   }, [documents, search, statusFilter]);
 
-  const downloadDocument = async (documentId: string, type: string) => {
+  const downloadDocument = async (
+    documentId: string,
+    type: string,
+    version: number,
+  ) => {
     if (!token) return;
     setDownloadingId(documentId);
     try {
       const url = URL.createObjectURL(await downloadDocumentFile(documentId));
       const link = document.createElement('a');
       link.href = url;
-      link.download = `${type}.pdf`;
+      link.download = `${type}-v${version}.pdf`;
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -188,7 +199,11 @@ export default function DocumentsPage() {
                     <button
                       type="button"
                       onClick={() =>
-                        downloadDocument(document.id, document.type)
+                        downloadDocument(
+                          document.id,
+                          document.type,
+                          document.version ?? 1,
+                        )
                       }
                       disabled={downloadingId === document.id}
                       className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
@@ -231,17 +246,15 @@ export default function DocumentsPage() {
 }
 
 function getDocumentStatus(document: DocumentWithProject): DocumentStatus {
-  if (document.lifecycleStatus === 'FAILED') return 'FAILED';
-  if (document.lifecycleStatus === 'SUPERSEDED') return 'SUPERSEDED';
-  return document.approvalState === 'APPROVED' ? 'APPROVED' : 'DRAFT';
+  return document.lifecycleStatus && document.lifecycleStatus !== 'CURRENT'
+    ? document.lifecycleStatus
+    : (document.approvalState ?? 'DRAFT');
 }
 
 function getDocumentStatusLabel(document: DocumentWithProject) {
-  const status = getDocumentStatus(document);
-  return {
-    APPROVED: 'Ready',
-    DRAFT: 'Draft',
-    SUPERSEDED: 'Older version',
-    FAILED: 'Needs attention',
-  }[status];
+  return (
+    DOCUMENT_STATUS_OPTIONS.find(
+      ({ value }) => value === getDocumentStatus(document),
+    )?.label ?? 'Draft'
+  );
 }

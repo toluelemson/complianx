@@ -4,6 +4,8 @@ import { ConfigService } from '@nestjs/config';
 export type ReportGenerationJob = {
   projectId: string;
   userId: string;
+  companyId?: string;
+  regeneratedFromId?: string;
   documentTypes?: string[];
   operationId: string;
 };

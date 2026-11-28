@@ -3,6 +3,8 @@ import { task, workflow } from '@aikirun/workflow';
 export type ReportGenerationInput = {
   projectId: string;
   userId: string;
+  companyId?: string;
+  regeneratedFromId?: string;
   documentTypes?: string[];
   operationId: string;
 };
@@ -24,6 +26,17 @@ const generateReport = task({
       },
     );
     if (!response.ok) {
+      const failure: unknown = await response.json().catch(() => null);
+      if (
+        failure &&
+        typeof failure === 'object' &&
+        'code' in failure &&
+        failure.code === 'INVALID_DOCUMENT_OUTPUT'
+      ) {
+        throw new Error(
+          'The model returned invalid document content. Retry generation after reviewing the inputs.',
+        );
+      }
       throw new Error(`Report generation API failed with ${response.status}`);
     }
     await response.text();

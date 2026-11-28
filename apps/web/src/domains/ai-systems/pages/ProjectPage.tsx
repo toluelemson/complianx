@@ -236,6 +236,7 @@ export default function ProjectPage() {
     docsRemaining,
     generateMutation,
     handleGenerateClick,
+    handleRegenerate,
     downloadingId,
     previewDoc,
     previewUrl,
@@ -2204,7 +2205,10 @@ export default function ProjectPage() {
                                 {DOCUMENT_LABELS[type] ?? type}
                               </p>
                               <h4 className="text-xl font-semibold text-slate-900">
-                                Version {version}
+                                Version {latest.version ?? version} ·{' '}
+                                {latest.approvalState
+                                  ?.replaceAll('_', ' ')
+                                  .toLowerCase() ?? 'draft'}
                               </h4>
                               <p className="text-xs text-slate-500">
                                 Updated{' '}
@@ -2229,9 +2233,7 @@ export default function ProjectPage() {
                               Preview
                             </button>
                             <button
-                              onClick={() =>
-                                handleDownload(latest.id, latest.type)
-                              }
+                              onClick={() => handleDownload(latest)}
                               disabled={downloadingId === latest.id}
                               className="rounded-md bg-slate-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60"
                             >
@@ -2239,6 +2241,19 @@ export default function ProjectPage() {
                                 ? 'Downloading...'
                                 : 'Download'}
                             </button>
+                            {viewerRole === 'OWNER' &&
+                            DOCUMENT_GENERATION_OPTIONS.some(
+                              (option) => option.type === latest.type,
+                            ) ? (
+                              <button
+                                type="button"
+                                onClick={() => handleRegenerate(latest.id)}
+                                disabled={generateMutation.isPending}
+                                className="rounded-md border border-slate-200 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                              >
+                                Generate new version
+                              </button>
+                            ) : null}
                           </div>
                           {previous.length > 0 && (
                             <section className="mt-4 border-t border-slate-100 pt-4">
@@ -2255,7 +2270,7 @@ export default function ProjectPage() {
                                       className="flex items-center justify-between"
                                     >
                                       <span>
-                                        v{ver} ·{' '}
+                                        v{doc.version ?? ver} ·{' '}
                                         {new Date(
                                           doc.createdAt,
                                         ).toLocaleDateString()}{' '}
@@ -2267,9 +2282,7 @@ export default function ProjectPage() {
                                         })}
                                       </span>
                                       <button
-                                        onClick={() =>
-                                          handleDownload(doc.id, doc.type)
-                                        }
+                                        onClick={() => handleDownload(doc)}
                                         className="text-sky-600 hover:text-sky-500"
                                       >
                                         Download

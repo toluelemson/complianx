@@ -102,6 +102,7 @@ model Project {
   approver                 User?                   @relation("ProjectApprover", fields: [approverId], references: [id])
   sections                 Section[]
   documents                Document[]
+  documentSourceSnapshots  DocumentSourceSnapshot[]
   artifacts                SectionArtifact[]
   reminders                Reminder[]
   statusEvents             ProjectStatusEvent[]
@@ -161,19 +162,48 @@ model Document {
   createdAt                DateTime                 @default(now())
   projectId                String
   operationKey             String?                  @unique
+  operationId              String?
+  templateVersion          String?
+  sourceSnapshotId         String?
+  sourceSnapshot           DocumentSourceSnapshot?  @relation(fields: [sourceSnapshotId], references: [id], onDelete: Restrict)
+  contentChecksum          String?
+  fileChecksum             String?
+  modelId                  String?
+  promptVersion            String?
+  regeneratedFromId        String?
+  approvedById             String?
+  approvedAt               DateTime?
   project                  Project                  @relation(fields: [projectId], references: [id])
   obligationEvidence       ObligationEvidence[]
+
+  @@unique([projectId, type, version])
+  @@index([sourceSnapshotId])
+}
+
+model DocumentSourceSnapshot {
+  id        String     @id @default(uuid())
+  projectId String
+  project   Project    @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  checksum  String
+  content   Json
+  createdAt DateTime   @default(now())
+  documents Document[]
+
+  @@unique([projectId, checksum])
 }
 
 enum DocumentApprovalState {
   DRAFT
   APPROVED
+  IN_REVIEW
+  REJECTED
 }
 
 enum DocumentLifecycleStatus {
   CURRENT
   SUPERSEDED
   FAILED
+  ARCHIVED
 }
 
 enum DocumentProvenanceStatus {

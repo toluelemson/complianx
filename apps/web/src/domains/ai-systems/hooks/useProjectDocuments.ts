@@ -5,6 +5,7 @@ import { trackMarketingEvent } from '@/platform/analytics/marketing';
 import type {
   BillingPlan,
   BillingUsage,
+  DocumentItem,
   GenerationReadiness,
 } from '@complianx/contracts/ai-systems';
 import {
@@ -15,12 +16,11 @@ import {
   downloadDocument,
   downloadProjectDocuments,
   generateProjectDocuments,
+  regenerateProjectDocument,
   getBillingPlan,
   getBillingUsage,
 } from '../api';
 import { selectDocumentTypesForCredits } from '../lib/project-page-logic';
-
-type DocumentItem = { id: string; type: string };
 
 export function useProjectDocuments(
   projectId: string,
@@ -59,15 +59,19 @@ export function useProjectDocuments(
   const isPaidPlan =
     !monetizationEnabled || (planQuery.data?.plan ?? 'FREE') !== 'FREE';
   const generateMutation = useMutation({
-    mutationFn: (documentTypes: string[]) =>
-      generateProjectDocuments(projectId, { documentTypes }),
+    mutationFn: (
+      request: { documentTypes: string[] } | { documentId: string },
+    ) =>
+      'documentId' in request
+        ? regenerateProjectDocument(projectId, request.documentId)
+        : generateProjectDocuments(projectId, request),
     onSuccess: () => {
       generationRefreshTimersRef.current.forEach((timer) =>
         window.clearTimeout(timer),
       );
-      generationRefreshTimersRef.current = [0, 3_000, 10_000, 30_000, 60_000].map(
-        (delay) => window.setTimeout(() => onDocumentsChanged?.(), delay),
-      );
+      generationRefreshTimersRef.current = [
+        0, 3_000, 10_000, 30_000, 60_000,
+      ].map((delay) => window.setTimeout(() => onDocumentsChanged?.(), delay));
       trackMarketingEvent('package_generated');
       toast.success('Compliance documents are being prepared');
     },
@@ -145,19 +149,38 @@ export function useProjectDocuments(
         `You can generate ${docsRemaining || 0} more document${docsRemaining === 1 ? '' : 's'} this month. Upgrade for more.`,
       );
     }
-    generateMutation.mutate(selectedDocumentTypes);
+    generateMutation.mutate({ documentTypes: selectedDocumentTypes });
+  };
+  const handleRegenerate = (documentId: string) => {
+    if (!isOwner || generateMutation.isPending) return;
+    if (readiness?.status === 'insufficient') {
+      toast.error(
+        'Complete the missing project information before generating a new version.',
+      );
+      return;
+    }
+    if (monetizationEnabled && docsRemaining <= 0) {
+      window.dispatchEvent(new Event('paywall'));
+      toast.error('You have reached your document limit.');
+      return;
+    }
+    generateMutation.mutate({ documentId });
   };
   const fetchBlob = async (docId: string) => {
     if (!token) throw new Error('Not authenticated');
     return downloadDocument(docId);
   };
-  const handleDownload = async (docId: string, type: string) => {
+  const handleDownload = async ({
+    id: docId,
+    type,
+    version = 1,
+  }: DocumentItem) => {
     try {
       setDownloadingId(docId);
       const url = URL.createObjectURL(await fetchBlob(docId));
       const link = document.createElement('a');
       link.href = url;
-      link.download = `${type}.pdf`;
+      link.download = `${type}-v${version}.pdf`;
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -197,7 +220,9 @@ export function useProjectDocuments(
   const handleZipDownload = async () => {
     if (!token) return void toast.error('Not authenticated');
     try {
-      const url = URL.createObjectURL(await downloadProjectDocuments(projectId));
+      const url = URL.createObjectURL(
+        await downloadProjectDocuments(projectId),
+      );
       const link = document.createElement('a');
       link.href = url;
       link.download = `project-${projectId}-documents.zip`;
@@ -251,6 +276,7 @@ export function useProjectDocuments(
     isPaidPlan,
     generateMutation,
     handleGenerateClick,
+    handleRegenerate,
     downloadingId,
     previewDoc,
     previewUrl,

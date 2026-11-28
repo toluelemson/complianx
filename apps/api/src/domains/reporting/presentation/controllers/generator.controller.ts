@@ -1,22 +1,28 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
+  HttpCode,
+  HttpStatus,
   Param,
   Post,
-  Request,
+  Req,
   UseGuards,
 } from '@nestjs/common';
-import { ServiceUnavailableException } from '@nestjs/common';
-import { BadRequestException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { GeneratorService } from '../../application/report-generation/generator.service';
-import { ReportGenerationQueueService } from '../../application/report-generation/report-generation-queue.service';
 import {
-  LlmAuthenticationError,
-  LlmConfigurationError,
-} from '../../../../platform/ai/llm.service';
+  ReportGenerationQueueService,
+  type ReportGenerationJob,
+} from '../../application/report-generation/report-generation-queue.service';
 import { JwtAuthGuard } from '../../../../platform/auth/jwt-auth.guard';
+import type { AuthenticatedRequest } from '../../../../platform/auth/authenticated-request.type';
+import { CompanyContextService } from '../../../organizations/application/membership/company-context.service';
+import {
+  GenerateDocumentsDto,
+  GenerationOperationDto,
+} from '../dto/generate-documents.dto';
 
 @UseGuards(JwtAuthGuard)
 @Controller('projects/:projectId/generate')
@@ -24,51 +30,83 @@ export class GeneratorController {
   constructor(
     private readonly generatorService: GeneratorService,
     private readonly queue: ReportGenerationQueueService,
+    private readonly companyContext: CompanyContextService,
   ) {}
 
   @Get('readiness')
-  getReadiness(@Param('projectId') projectId: string, @Request() req) {
-    return this.generatorService.getReadiness(projectId, req.user.userId);
+  getReadiness(
+    @Param('projectId') projectId: string,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.generatorService.getReadiness(
+      projectId,
+      req.user.userId,
+      this.resolveCompanyId(req),
+    );
   }
 
   @Post()
-  async generate(
+  @HttpCode(HttpStatus.ACCEPTED)
+  generate(
     @Param('projectId') projectId: string,
-    @Request() req,
-    @Body('documentTypes') documentTypes?: string[],
-    @Body('operationId') operationId?: string,
+    @Req() req: AuthenticatedRequest,
+    @Body() request: GenerateDocumentsDto,
   ) {
-    try {
-      const readiness = await this.generatorService.getReadiness(
-        projectId,
-        req.user.userId,
-      );
-      if (readiness.status === 'insufficient') {
-        throw new BadRequestException({
-          message:
-            'There is not enough structured project information to generate defensible documentation yet.',
-          code: 'READINESS_BLOCKED',
-          readiness,
-        });
-      }
-      return await this.queue.enqueue({
-        projectId,
-        userId: req.user.userId,
-        documentTypes,
-        operationId: operationId ?? randomUUID(),
+    return this.enqueue({
+      projectId,
+      userId: req.user.userId,
+      companyId: this.resolveCompanyId(req),
+      documentTypes: request?.documentTypes,
+      operationId: request?.operationId ?? randomUUID(),
+    });
+  }
+
+  @Post(':documentId/regenerate')
+  @HttpCode(HttpStatus.ACCEPTED)
+  async regenerate(
+    @Param('projectId') projectId: string,
+    @Param('documentId') documentId: string,
+    @Req() req: AuthenticatedRequest,
+    @Body() request: GenerationOperationDto,
+  ) {
+    const companyId = this.resolveCompanyId(req);
+    const type = await this.generatorService.getRegenerationType(
+      projectId,
+      documentId,
+      req.user.userId,
+      companyId,
+    );
+    return this.enqueue({
+      projectId,
+      userId: req.user.userId,
+      companyId,
+      documentTypes: [type],
+      operationId: request?.operationId ?? randomUUID(),
+      regeneratedFromId: documentId,
+    });
+  }
+
+  private resolveCompanyId(req: AuthenticatedRequest) {
+    return this.companyContext.resolveCompany(
+      req.user,
+      req.headers['x-company-id'] as string | undefined,
+    ).companyId;
+  }
+
+  private async enqueue(job: ReportGenerationJob) {
+    const readiness = await this.generatorService.getReadiness(
+      job.projectId,
+      job.userId,
+      job.companyId,
+    );
+    if (readiness.status === 'insufficient') {
+      throw new BadRequestException({
+        message:
+          'Complete the missing project information before generating documents.',
+        code: 'READINESS_BLOCKED',
+        readiness,
       });
-    } catch (error: unknown) {
-      if (
-        error instanceof LlmAuthenticationError ||
-        error instanceof LlmConfigurationError
-      ) {
-        throw new ServiceUnavailableException({
-          code: 'DOCUMENT_GENERATION_UNAVAILABLE',
-          message:
-            'Document generation is temporarily unavailable. Please contact an administrator.',
-        });
-      }
-      throw error;
     }
+    return this.queue.enqueue(job);
   }
 }

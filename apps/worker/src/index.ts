@@ -44,7 +44,7 @@ serve({
         });
       }
       const handle = await reportGenerationV1
-        .with('reference.id', input.operationId)
+        .with('reference.id', `${input.projectId}:${input.operationId}`)
         .start(aikiClient, input);
       return new Response(
         JSON.stringify({
