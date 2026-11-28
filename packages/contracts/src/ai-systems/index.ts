@@ -199,6 +199,8 @@ export type ProjectListSection = {
   updatedAt: string;
 };
 
+export type DocumentFileFormat = 'pdf' | 'docx';
+
 export type DocumentItem = {
   id: string;
   type: string;
@@ -206,10 +208,144 @@ export type DocumentItem = {
   version?: number;
   frameworkKey?: string;
   regulatoryContentVersion?: string | null;
-  approvalState?: 'DRAFT' | 'APPROVED';
-  lifecycleStatus?: 'CURRENT' | 'SUPERSEDED' | 'FAILED';
+  approvalState?: 'DRAFT' | 'IN_REVIEW' | 'APPROVED' | 'REJECTED';
+  lifecycleStatus?: 'CURRENT' | 'SUPERSEDED' | 'ARCHIVED' | 'FAILED';
   provenanceStatus?: 'COMPLETE' | 'PARTIAL' | 'UNVERIFIED';
+  templateVersion?: string | null;
+  formats?: DocumentFileFormat[];
+  operationId?: string | null;
+  sourceSnapshotId?: string | null;
+  contentChecksum?: string | null;
+  fileChecksum?: string | null;
+  modelId?: string | null;
+  promptVersion?: string | null;
+  regeneratedFromId?: string | null;
+  approvedById?: string | null;
+  approvedAt?: string | null;
   createdAt: string;
+};
+
+export type DocumentGenerationRun = {
+  id: string;
+  operationId: string;
+  documentTypes: string[];
+  sectionId: string | null;
+  attempt: number;
+  state: 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
+  phase: 'QUEUED' | 'PREPARING' | 'GENERATING' | 'RENDERING' | 'PUBLISHING';
+  completedSections: number;
+  totalSections: number;
+  completedDocuments: number;
+  failureCode: string | null;
+  usage: {
+    modelCalls: number;
+    inputTokens: number;
+    outputTokens: number;
+    estimatedCostUsd: number | null;
+  };
+  updatedAt: string;
+};
+
+export type DocumentVersionComparison = {
+  baseVersion: number;
+  version: number;
+  sourceSnapshotChanged: boolean;
+  changedProfileFields: string[];
+  changedInputSections: string[];
+  changedRequirementIds: string[];
+  classificationChanged: boolean;
+  sections: Array<{
+    id: string;
+    title: string;
+    change: 'ADDED' | 'REMOVED' | 'CHANGED' | 'UNCHANGED';
+    evidenceChanged: boolean;
+    requirementsChanged: boolean;
+  }>;
+};
+
+export type DocumentPassageReference = {
+  artifactId: string;
+  version: number;
+  citationKey: string;
+  passageId?: string;
+};
+
+export type DocumentEvidencePassage = DocumentPassageReference & {
+  passageId: string;
+  checksum: string;
+  originalName: string;
+  location: string;
+  text: string;
+  extractedAt: string;
+  reviewStatus: 'APPROVED';
+  source?: string | null;
+  uploadedAt?: string;
+  reviewedAt?: string | null;
+  provenanceNote?: string | null;
+  requirementIds: string[];
+};
+
+export type DocumentClaimDecision =
+  | 'SUPPORTED'
+  | 'PARTIALLY_SUPPORTED'
+  | 'UNSUPPORTED';
+
+export type DocumentDraftSection = {
+  id: string;
+  title: string;
+  templateSectionId?: string;
+  generationStatus?: 'GENERATED' | 'GAP_ONLY' | 'EXCLUDED' | 'EDITED';
+  reviewStatus?: 'PENDING';
+  generatedAt?: string;
+  editedById?: string;
+  sourceSnapshotId?: string;
+  modelId?: string;
+  promptVersion?: string;
+  checklist?: DocumentTemplateChecklist;
+  claims: Array<{
+    id: string;
+    text: string;
+    claimType:
+      | 'CUSTOMER_ASSERTION'
+      | 'AI_ASSISTED_EXPLANATION'
+      | 'RECOMMENDATION';
+    supportStatus: 'UNSUPPORTED';
+    requirementIds: string[];
+    evidenceReferences: DocumentPassageReference[];
+  }>;
+  regulatoryReferences: Array<{ reference: string }>;
+  missingInformation: Array<{ description: string }>;
+};
+
+export type DocumentRequirementTrace = {
+  sourceSnapshotId?: string;
+  obligationId: string;
+  catalogueRequirementId: string;
+  title: string;
+  legalReference: string | null;
+  trustworthinessPrinciple: string;
+  assets: Array<{ id: string; name: string; version: string | null }>;
+  documentation: Array<{ id: string; title: string; documentType: string }>;
+  artifactIds: string[];
+  assessment: {
+    id: string;
+    rowId: string;
+    state: string;
+    score: number | null;
+  } | null;
+};
+
+export type DocumentTraceability = {
+  requirements: DocumentRequirementTrace[];
+  sections: DocumentDraftSection[];
+  evidence: DocumentEvidencePassage[];
+  decisions: Array<{
+    claimId: string;
+    decision: DocumentClaimDecision;
+    note: string;
+    reviewerId: string;
+    reviewedAt: string;
+  }>;
 };
 
 export type ProjectListItem = {
@@ -248,6 +384,7 @@ export type ProjectListItem = {
       | 'type'
       | 'createdAt'
       | 'version'
+      | 'formats'
       | 'frameworkKey'
       | 'regulatoryContentVersion'
       | 'approvalState'
@@ -298,7 +435,43 @@ export type ReminderItem = {
 
 export type BulkTemplateAction = 'share' | 'unshare' | 'delete';
 
+export type DocumentTemplateChecklist = {
+  id: string;
+  title: string;
+  evidenceCategories: string[];
+  evidenceStatus: 'APPROVED_LINKS' | 'DOCUMENTED' | 'MISSING';
+  checks: Array<{
+    id: string;
+    label: string;
+    reference?: string;
+    status:
+      | 'CAPTURED'
+      | 'MISSING'
+      | 'VERIFY_APPLICABILITY'
+      | 'OUTSIDE_RECORDED_SCOPE';
+  }>;
+};
+export type DocumentReadiness = {
+  documentType: string;
+  templateId: string;
+  templateVersion: string;
+  frameworkKey: string;
+  regulatoryContentVersion: string | null;
+  applicability:
+    | 'RECORDED_SCOPE'
+    | 'OUTSIDE_RECORDED_SCOPE'
+    | 'REQUIRES_REVIEW'
+    | 'GENERAL';
+  classificationReview: 'PENDING' | 'REVIEWED' | 'OVERRIDDEN' | null;
+  status: 'ready' | 'partial' | 'insufficient';
+  capturedChecks: number;
+  applicableChecks: number;
+  sections: DocumentTemplateChecklist[];
+  missingInformation: string[];
+};
+
 export type GenerationReadiness = {
+  documents?: DocumentReadiness[];
   score: number;
   status: 'ready' | 'partial' | 'insufficient';
   generationMode: 'full' | 'draft' | 'gap_only';

@@ -59,6 +59,7 @@ describe('ReportGenerationQueueService', () => {
           'content-type': 'application/json',
         },
         body: JSON.stringify(job),
+        signal: expect.any(AbortSignal),
       },
     );
   });

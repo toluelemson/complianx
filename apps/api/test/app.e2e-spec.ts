@@ -4,6 +4,7 @@ import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from './../src/app.module';
 import { PrismaService } from '../src/platform/database/prisma.service';
+import { ReportGenerationQueueService } from '../src/domains/reporting/application/report-generation/report-generation-queue.service';
 import {
   FILE_STORAGE,
   type FileStorage,
@@ -83,6 +84,131 @@ describe('API security (e2e)', () => {
           expect.objectContaining({ name: 'Evidence' }),
         ]);
       });
+  });
+
+  it('queues an explicit regeneration for the owning project and preserves the saved PDF', async () => {
+    const http = request(app.getHttpServer());
+    const login = await http
+      .post('/api/auth/login')
+      .send({
+        email: 'e2e-user@example.invalid',
+        password: 'e2e-test-password',
+      })
+      .expect(201);
+    const headers = {
+      Authorization: `Bearer ${login.body.token}`,
+      'x-company-id': 'e2e-company',
+    };
+    const first = await http
+      .post('/api/projects')
+      .set(headers)
+      .send({ name: 'Fictional document regeneration' })
+      .expect(201);
+    const other = await http
+      .post('/api/projects')
+      .set(headers)
+      .send({ name: 'Separate project' })
+      .expect(201);
+    const prisma = app.get(PrismaService);
+    const storage = app.get<FileStorage>(FILE_STORAGE);
+    const content = Buffer.from('%PDF-1.7\nImmutable document fixture');
+    const fileName = `${first.body.id}-document-fixture.pdf`;
+    await storage.write('documents', fileName, content);
+    const document = await prisma.document.create({
+      data: { projectId: first.body.id, type: 'model_card', url: fileName },
+    });
+    await prisma.section.createMany({
+      data: [
+        {
+          name: 'system_overview',
+          content: {
+            purpose: 'Fixture',
+            intendedUsers: 'QA',
+            deploymentContext: 'Lab',
+          },
+        },
+        {
+          name: 'model_info',
+          content: {
+            modelType: 'Synthetic',
+            trainingData: 'Fixture only',
+            metrics: 'Measured in QA',
+          },
+        },
+        {
+          name: 'data_governance',
+          content: { dataSources: 'Fixture only', privacy: 'No personal data' },
+        },
+        {
+          name: 'risk_assessment',
+          content: {
+            risks: 'Synthetic case',
+            likelihood: 'Low',
+            impact: 'Lab only',
+          },
+        },
+      ].map((row) => ({ ...row, projectId: first.body.id })),
+    });
+    const queue = jest
+      .spyOn(app.get(ReportGenerationQueueService), 'enqueue')
+      .mockResolvedValue({
+        runId: 'test-run',
+        operationId: 'test-operation',
+      });
+    await http
+      .post(`/api/projects/${other.body.id}/generate/${document.id}/regenerate`)
+      .set(headers)
+      .send({ operationId: 'test-operation' })
+      .expect(404);
+    expect(queue).not.toHaveBeenCalled();
+    const download = `/api/documents/${document.id}/download`;
+    const pre = await http.get(download).set(headers).expect(200);
+    expect(pre.body).toEqual(content);
+    await http
+      .post(`/api/projects/${first.body.id}/generate/${document.id}/regenerate`)
+      .set(headers)
+      .send({ operationId: 'test-operation' })
+      .expect(202)
+      .expect({ runId: 'test-run', operationId: 'test-operation' });
+    expect(queue).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: first.body.id,
+        companyId: 'e2e-company',
+        documentTypes: ['model_card'],
+        regeneratedFromId: document.id,
+        operationId: 'test-operation',
+      }),
+    );
+    const runsPath = `/api/projects/${first.body.id}/generate/runs`;
+    await http.get(runsPath).expect(401);
+    const { body: runs } = await http.get(runsPath).set(headers).expect(200);
+    expect(runs).toEqual([
+      expect.objectContaining({
+        operationId: 'test-operation',
+        state: 'QUEUED',
+        totalSections: 5,
+      }),
+    ]);
+    await http
+      .post(`/api/projects/${other.body.id}/generate/runs/${runs[0].id}/cancel`)
+      .set(headers)
+      .expect(404);
+    await http
+      .post(`${runsPath}/${runs[0].id}/cancel`)
+      .set(headers)
+      .expect(204);
+    await http
+      .get(runsPath)
+      .set(headers)
+      .expect(200)
+      .expect(({ body }) => {
+        expect(body[0].state).toBe('CANCELLED');
+      });
+    const post = await http.get(download).set(headers).expect(200);
+    expect(post.body).toEqual(content);
+    expect(
+      await prisma.document.findUnique({ where: { id: document.id } }),
+    ).toEqual(document);
   });
 
   it('registers an AI system inside the active tenant', async () => {

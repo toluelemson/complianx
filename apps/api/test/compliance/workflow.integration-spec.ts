@@ -162,7 +162,7 @@ async function fixture() {
       storedName: `${suffix}.txt`,
       mimeType: 'text/plain',
       size: 8,
-      checksum: 'fixture',
+      checksum: createHash('sha256').update('evidence').digest('hex'),
       citationKey: suffix,
       status: 'APPROVED',
       reviewedById: reviewer.id,
@@ -182,6 +182,19 @@ async function fixture() {
       projectId: project.id,
       type: 'model_card',
       url: `${suffix}.pdf`,
+      fileChecksum: createHash('sha256')
+        .update('original document')
+        .digest('hex'),
+      files: {
+        create: {
+          format: 'docx',
+          storageKey: `${suffix}.docx`,
+          checksum: createHash('sha256')
+            .update('editable fixture')
+            .digest('hex'),
+          byteSize: Buffer.byteLength('editable fixture'),
+        },
+      },
       approvalState: 'APPROVED',
       lifecycleStatus: 'CURRENT',
     },
@@ -227,6 +240,11 @@ async function fixture() {
     'documents',
     document.url,
     Buffer.from('original document'),
+  );
+  await storage.write(
+    'documents',
+    `${suffix}.docx`,
+    Buffer.from('editable fixture'),
   );
   return {
     owner,
@@ -433,6 +451,39 @@ describe('PostgreSQL compliance workflows', () => {
     expect(first.status).toBe('COMPLETE');
     expect(first.manifest).toMatchObject({
       integrity: { hashAlgorithm: 'sha256', canonicalization: 'jcs-v1' },
+    });
+    expect(first.manifest).toMatchObject({
+      manifestVersion: 'neuraldocx-package-1.4.0',
+      documents: [
+        expect.objectContaining({
+          id: f.document.id,
+          approvalHistory: [
+            expect.objectContaining({
+              action: 'APPROVED',
+              actorId: f.reviewer.id,
+            }),
+          ],
+          files: expect.arrayContaining([
+            expect.objectContaining({
+              format: 'docx',
+              sha256: createHash('sha256')
+                .update('editable fixture')
+                .digest('hex'),
+            }),
+            expect.objectContaining({
+              format: 'pdf',
+              sha256: f.document.fileChecksum,
+            }),
+          ]),
+        }),
+      ],
+      evidenceInventory: [
+        expect.objectContaining({
+          id: f.artifact.id,
+          access: 'INCLUDED',
+          file: expect.objectContaining({ sha256: f.artifact.checksum }),
+        }),
+      ],
     });
     await expect(
       reports.verifyCompliancePackage(

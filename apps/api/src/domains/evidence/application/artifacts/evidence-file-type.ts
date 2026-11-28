@@ -1,7 +1,14 @@
 import { extname } from 'node:path';
 import type { EvidenceUpload } from './artifact.commands';
 
-export type EvidenceFileType = 'pdf' | 'doc' | 'docx' | 'txt' | 'csv' | 'json';
+export type EvidenceFileType =
+  | 'pdf'
+  | 'doc'
+  | 'docx'
+  | 'txt'
+  | 'md'
+  | 'csv'
+  | 'json';
 
 const acceptedMimeTypes: Record<EvidenceFileType, readonly string[]> = {
   pdf: ['application/pdf'],
@@ -10,6 +17,7 @@ const acceptedMimeTypes: Record<EvidenceFileType, readonly string[]> = {
     'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   ],
   txt: ['text/plain'],
+  md: ['text/plain', 'text/markdown', 'text/x-markdown'],
   csv: ['text/csv', 'application/vnd.ms-excel'],
   json: ['application/json', 'text/json'],
 };
@@ -25,8 +33,9 @@ export type EvidenceFileTypeValidation =
 export function validateEvidenceFileType(
   file: EvidenceUpload,
 ): EvidenceFileTypeValidation {
-  const extension = extname(file.originalname).toLowerCase().slice(1);
-  if (!(extension in acceptedMimeTypes)) {
+  const suffix = extname(file.originalname).toLowerCase().slice(1);
+  const extension = suffix === 'markdown' ? 'md' : suffix;
+  if (!Object.hasOwn(acceptedMimeTypes, extension)) {
     return { valid: false, reason: 'Unsupported evidence file extension' };
   }
   const expectedType = extension as EvidenceFileType;
@@ -37,8 +46,8 @@ export function validateEvidenceFileType(
     };
   }
 
-  const textHint = ['txt', 'csv', 'json'].includes(expectedType)
-    ? (expectedType as Extract<EvidenceFileType, 'txt' | 'csv' | 'json'>)
+  const textHint = ['txt', 'md', 'csv', 'json'].includes(expectedType)
+    ? (expectedType as Extract<EvidenceFileType, 'txt' | 'md' | 'csv' | 'json'>)
     : undefined;
   const detectedType = detectEvidenceFileType(file.buffer, textHint);
   if (detectedType !== expectedType) {
@@ -52,7 +61,7 @@ export function validateEvidenceFileType(
 
 export function detectEvidenceFileType(
   buffer: Buffer,
-  textHint?: Extract<EvidenceFileType, 'txt' | 'csv' | 'json'>,
+  textHint?: Extract<EvidenceFileType, 'txt' | 'md' | 'csv' | 'json'>,
 ): EvidenceFileType | undefined {
   if (buffer.subarray(0, 5).equals(Buffer.from('%PDF-'))) return 'pdf';
   if (buffer.subarray(0, 8).equals(oleCompoundFileHeader)) return 'doc';
@@ -68,7 +77,7 @@ export function detectEvidenceFileType(
       return undefined;
     }
   }
-  return textHint === 'csv' ? 'csv' : 'txt';
+  return textHint === 'csv' || textHint === 'md' ? textHint : 'txt';
 }
 
 function decodePlainText(buffer: Buffer): string | undefined {

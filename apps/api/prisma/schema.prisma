@@ -102,6 +102,9 @@ model Project {
   approver                 User?                   @relation("ProjectApprover", fields: [approverId], references: [id])
   sections                 Section[]
   documents                Document[]
+  documentSourceSnapshots  DocumentSourceSnapshot[]
+  documentGenerationDrafts DocumentGenerationDraft[]
+  documentGenerationRuns   DocumentGenerationRun[]
   artifacts                SectionArtifact[]
   reminders                Reminder[]
   statusEvents             ProjectStatusEvent[]
@@ -161,19 +164,169 @@ model Document {
   createdAt                DateTime                 @default(now())
   projectId                String
   operationKey             String?                  @unique
+  operationId              String?
+  templateVersion          String?
+  sourceSnapshotId         String?
+  sourceSnapshot           DocumentSourceSnapshot?  @relation(fields: [sourceSnapshotId], references: [id], onDelete: Restrict)
+  contentChecksum          String?
+  fileChecksum             String?
+  modelId                  String?
+  promptVersion            String?
+  regeneratedFromId        String?
+  approvedById             String?
+  approvedAt               DateTime?
   project                  Project                  @relation(fields: [projectId], references: [id])
   obligationEvidence       ObligationEvidence[]
+  content                  DocumentContent?
+  claimReviews             DocumentClaimReview[]
+  files                    DocumentFile[]
+
+  @@unique([projectId, type, version])
+  @@index([sourceSnapshotId])
+}
+
+model DocumentSourceSnapshot {
+  id        String     @id @default(uuid())
+  projectId String
+  project   Project    @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  checksum  String
+  content   Json
+  createdAt DateTime   @default(now())
+  documents Document[]
+  drafts    DocumentGenerationDraft[]
+  runs      DocumentGenerationRun[]
+
+  @@unique([projectId, checksum])
+}
+
+enum DocumentGenerationState {
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum DocumentGenerationPhase {
+  QUEUED
+  PREPARING
+  GENERATING
+  RENDERING
+  PUBLISHING
+}
+
+model DocumentGenerationRun {
+  id                 String                  @id @default(uuid())
+  projectId          String
+  project            Project                 @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  userId             String
+  companyId          String?
+  operationId        String
+  documentTypes      String[]
+  regeneratedFromId  String?
+  sectionId          String?
+  replacementText    String?
+  totalSections      Int
+  attempt            Int                     @default(1)
+  workerRunId        String?
+  state              DocumentGenerationState @default(QUEUED)
+  phase              DocumentGenerationPhase @default(QUEUED)
+  failureCode        String?
+  sourceSnapshotId   String?
+  sourceSnapshot     DocumentSourceSnapshot? @relation(fields: [sourceSnapshotId], references: [id], onDelete: Restrict)
+  sections           DocumentGenerationSection[]
+  createdAt          DateTime                @default(now())
+  updatedAt          DateTime                @updatedAt
+
+  @@unique([projectId, operationId])
+  @@index([projectId, updatedAt])
+  @@index([sourceSnapshotId])
+}
+
+model DocumentGenerationSection {
+  generationId     String
+  run              DocumentGenerationRun @relation(fields: [generationId], references: [id], onDelete: Cascade)
+  type             String
+  sectionId        String
+  section          Json?
+  modelCalls       Int                   @default(0)
+  unpricedCalls    Int                   @default(0)
+  inputTokens      Int                   @default(0)
+  outputTokens     Int                   @default(0)
+  estimatedCostUsd Float                 @default(0)
+
+  @@id([generationId, type, sectionId])
+}
+
+model DocumentGenerationDraft {
+  operationKey            String @id
+  projectId               String
+  project                 Project @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  sourceSnapshotId        String
+  sourceSnapshot          DocumentSourceSnapshot @relation(fields: [sourceSnapshotId], references: [id], onDelete: Restrict)
+  type                    String
+  templateVersion         String
+  regulatoryContentVersion String?
+  sections                Json
+  evidence                Json
+  markdown                String
+  modelId                 String
+  promptVersion           String
+  createdAt               DateTime @default(now())
+
+  @@index([projectId])
+  @@index([sourceSnapshotId])
+}
+
+model DocumentFile {
+  documentId String
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  format     String
+  storageKey String @unique
+  checksum   String
+  byteSize   Int
+
+  @@id([documentId, format])
+}
+
+model DocumentContent {
+  documentId String   @id
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  sections   Json
+  evidence   Json
+  markdown   String?
+}
+
+model DocumentClaimReview {
+  documentId String
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  claimId    String
+  decision   DocumentClaimDecision
+  note       String
+  reviewerId String
+  reviewedAt DateTime @default(now())
+
+  @@id([documentId, claimId])
+}
+
+enum DocumentClaimDecision {
+  SUPPORTED
+  PARTIALLY_SUPPORTED
+  UNSUPPORTED
 }
 
 enum DocumentApprovalState {
   DRAFT
   APPROVED
+  IN_REVIEW
+  REJECTED
 }
 
 enum DocumentLifecycleStatus {
   CURRENT
   SUPERSEDED
   FAILED
+  ARCHIVED
 }
 
 enum DocumentProvenanceStatus {
@@ -442,6 +595,7 @@ model SectionArtifact {
   nextVersions       SectionArtifact[]    @relation("ArtifactHistory")
   samples            TrustSample[]
   obligationEvidence ObligationEvidence[]
+  extractions        ArtifactExtraction[]
 
   @@unique([sectionId, version])
   @@unique([citationKey])
@@ -451,6 +605,27 @@ enum ArtifactStatus {
   PENDING
   APPROVED
   REJECTED
+}
+
+model ArtifactExtraction {
+  artifactId    String
+  artifact      SectionArtifact @relation(fields: [artifactId], references: [id], onDelete: Cascade)
+  parserVersion String
+  checksum      String
+  status        ArtifactExtractionStatus
+  passages      Json
+  reason        String?
+  extractedAt   DateTime @default(now())
+
+  @@id([artifactId, parserVersion])
+}
+
+enum ArtifactExtractionStatus {
+  EXTRACTED
+  PARTIAL
+  EMPTY
+  UNSUPPORTED
+  FAILED
 }
 
 enum ArtifactPurpose {

@@ -1,3 +1,6 @@
+import { DocumentReviewPanel } from '../components/DocumentReviewPanel';
+import { DocumentGenerationProgress } from '../components/DocumentGenerationProgress';
+import { DocumentReadinessPanel } from '../components/DocumentReadinessPanel';
 // AI systems domain route.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
@@ -221,6 +224,7 @@ export default function ProjectPage() {
     token,
     projectQuery.data?.viewerRole === 'OWNER',
     monetizationEnabled,
+    activeCompanyId ?? undefined,
     readinessQuery.data,
     () => queryClient.invalidateQueries({ queryKey: documentsQueryKey }),
   );
@@ -236,6 +240,7 @@ export default function ProjectPage() {
     docsRemaining,
     generateMutation,
     handleGenerateClick,
+    handleRegenerate,
     downloadingId,
     previewDoc,
     previewUrl,
@@ -1458,7 +1463,7 @@ export default function ProjectPage() {
                             <input
                               ref={artifactInputRef}
                               type="file"
-                              accept=".pdf,.doc,.docx,.txt,.csv,.json,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/csv,application/json"
+                              accept=".pdf,.doc,.docx,.txt,.md,.markdown,.csv,.json,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/markdown,text/csv,application/json"
                               className="hidden"
                               onChange={handleArtifactFileChange}
                               disabled={!isOwner}
@@ -2075,7 +2080,14 @@ export default function ProjectPage() {
                       })}
                     </div>
                   </div>
-                  {readinessQuery.data ? (
+                  {readinessQuery.data?.documents?.length ? (
+                    <DocumentReadinessPanel
+                      documents={readinessQuery.data.documents.filter(
+                        ({ documentType }) =>
+                          selectedDocumentTypes.includes(documentType),
+                      )}
+                    />
+                  ) : readinessQuery.data ? (
                     <div
                       className={`rounded-2xl border p-4 ${
                         readinessQuery.data.status === 'ready'
@@ -2129,7 +2141,13 @@ export default function ProjectPage() {
                       !isOwner ||
                       generateMutation.isPending ||
                       !selectedDocumentTypes.length ||
-                      readinessQuery.data?.status === 'insufficient'
+                      (readinessQuery.data?.documents?.length
+                        ? readinessQuery.data.documents.some(
+                            ({ documentType, status }) =>
+                              selectedDocumentTypes.includes(documentType) &&
+                              status === 'insufficient',
+                          )
+                        : readinessQuery.data?.status === 'insufficient')
                     }
                     className="rounded-md bg-emerald-600 px-5 py-3 font-semibold text-white hover:bg-emerald-500 disabled:opacity-60"
                   >
@@ -2137,12 +2155,15 @@ export default function ProjectPage() {
                       ? 'Generating...'
                       : 'Generate Documentation'}
                   </button>
-                  {generateMutation.isSuccess && (
-                    <p className="text-sm text-emerald-600">
-                      Generation in progress. Documents will appear below when
-                      ready.
-                    </p>
-                  )}
+                  <DocumentGenerationProgress
+                    runs={documents.runsQuery.data ?? []}
+                    isError={documents.runsQuery.isError}
+                    onRefresh={() => void documents.runsQuery.refetch()}
+                    busy={documents.generationAction.isPending}
+                    onAction={(id, action) =>
+                      documents.generationAction.mutate({ id, action })
+                    }
+                  />
                   {generateMutation.isError && (
                     <p className="text-sm text-rose-600">
                       {getApiErrorMessage(generateMutation.error) ??
@@ -2189,7 +2210,7 @@ export default function ProjectPage() {
                   {Array.from(documentsGrouping.groups.entries()).map(
                     ([type, docs]) => {
                       const latest = docs[0];
-                      const previous = docs.slice(1, 3);
+                      const previous = docs.slice(1);
                       const version =
                         documentsGrouping.versions.get(latest.id) ??
                         docs.length;
@@ -2204,7 +2225,10 @@ export default function ProjectPage() {
                                 {DOCUMENT_LABELS[type] ?? type}
                               </p>
                               <h4 className="text-xl font-semibold text-slate-900">
-                                Version {version}
+                                Version {latest.version ?? version} ·{' '}
+                                {latest.approvalState
+                                  ?.replaceAll('_', ' ')
+                                  .toLowerCase() ?? 'draft'}
                               </h4>
                               <p className="text-xs text-slate-500">
                                 Updated{' '}
@@ -2229,9 +2253,7 @@ export default function ProjectPage() {
                               Preview
                             </button>
                             <button
-                              onClick={() =>
-                                handleDownload(latest.id, latest.type)
-                              }
+                              onClick={() => handleDownload(latest)}
                               disabled={downloadingId === latest.id}
                               className="rounded-md bg-slate-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60"
                             >
@@ -2239,6 +2261,21 @@ export default function ProjectPage() {
                                 ? 'Downloading...'
                                 : 'Download'}
                             </button>
+                            {viewerRole === 'OWNER' &&
+                            DOCUMENT_GENERATION_OPTIONS.some(
+                              (option) => option.type === latest.type,
+                            ) ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleRegenerate(latest.id, latest.type)
+                                }
+                                disabled={generateMutation.isPending}
+                                className="rounded-md border border-slate-200 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                              >
+                                Generate new version
+                              </button>
+                            ) : null}
                           </div>
                           {previous.length > 0 && (
                             <section className="mt-4 border-t border-slate-100 pt-4">
@@ -2255,7 +2292,7 @@ export default function ProjectPage() {
                                       className="flex items-center justify-between"
                                     >
                                       <span>
-                                        v{ver} ·{' '}
+                                        v{doc.version ?? ver} ·{' '}
                                         {new Date(
                                           doc.createdAt,
                                         ).toLocaleDateString()}{' '}
@@ -2267,12 +2304,10 @@ export default function ProjectPage() {
                                         })}
                                       </span>
                                       <button
-                                        onClick={() =>
-                                          handleDownload(doc.id, doc.type)
-                                        }
+                                        onClick={() => handlePreview(doc)}
                                         className="text-sky-600 hover:text-sky-500"
                                       >
-                                        Download
+                                        Open version {doc.version ?? ver}
                                       </button>
                                     </li>
                                   );
@@ -2651,6 +2686,32 @@ export default function ProjectPage() {
         url={previewUrl}
         isLoading={previewLoading}
         onClose={closePreview}
+        details={
+          previewDoc && (
+            <DocumentReviewPanel
+              key={previewDoc.id}
+              document={
+                documentsQuery.data?.find(({ id }) => id === previewDoc.id) ??
+                previewDoc
+              }
+              versions={documentsQuery.data ?? []}
+              projectId={projectId}
+              companyId={activeCompanyId}
+              isOwner={viewerRole === 'OWNER'}
+              canReview={
+                viewerRole === 'REVIEWER' ||
+                viewerRole === 'APPROVER' ||
+                Boolean(
+                  user?.companies?.some(
+                    ({ companyId, role }) =>
+                      companyId === activeCompanyId && role === 'ADMIN',
+                  ),
+                )
+              }
+              onDownload={(format) => void handleDownload(previewDoc, format)}
+            />
+          )
+        }
       />
     </AppShell>
   );

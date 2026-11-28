@@ -228,10 +228,9 @@ export class MonetizationService {
     if (limit >= Number.MAX_SAFE_INTEGER) return null;
     const month = this.currentMonth();
     return this.prisma.$transaction(async (tx) => {
-      await tx.companyUsage.upsert({
-        where: { companyId_month: { companyId, month } },
-        create: { companyId, month, docsGenerated: 0 },
-        update: {},
+      await tx.companyUsage.createMany({
+        data: [{ companyId, month, docsGenerated: 0 }],
+        skipDuplicates: true,
       });
       const usage = await tx.$queryRaw<Array<{ docsGenerated: number }>>(
         Prisma.sql`SELECT "docsGenerated" FROM "CompanyUsage" WHERE "companyId" = ${companyId} AND "month" = ${month} FOR UPDATE`,

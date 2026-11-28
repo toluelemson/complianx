@@ -1,18 +1,26 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Link, Navigate } from 'react-router-dom';
+import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import { AppShell } from '@/app/layout/AppShell';
 import { useAuth } from '@/app/providers/AuthContext';
 import { HelpTooltip } from '@/shared/components/ui/help-tooltip';
-import type { ProjectListItem } from '@complianx/contracts/ai-systems';
+import type {
+  DocumentFileFormat,
+  ProjectListItem,
+} from '@complianx/contracts/ai-systems';
 import { downloadDocument as downloadDocumentFile, listProjects } from '../api';
 import { DOCUMENT_LABELS } from '../constants/documents';
+import { DocumentPreviewModal } from '@/domains/evidence/components/DocumentPreviewModal';
+import { DocumentReviewPanel } from '../components/DocumentReviewPanel';
+import { useDocumentFilePreview } from '../hooks/useDocumentFilePreview';
 import { trackMarketingEvent } from '@/platform/analytics/marketing';
 
 type DocumentWithProject = ProjectListItem['documents'][number] & {
   project: ProjectListItem;
 };
-type DocumentStatus = 'APPROVED' | 'DRAFT' | 'SUPERSEDED' | 'FAILED';
+type DocumentStatus =
+  | Exclude<NonNullable<DocumentWithProject['lifecycleStatus']>, 'CURRENT'>
+  | NonNullable<DocumentWithProject['approvalState']>;
 
 const DOCUMENT_STATUS_OPTIONS: Array<{
   value: DocumentStatus;
@@ -20,12 +28,25 @@ const DOCUMENT_STATUS_OPTIONS: Array<{
 }> = [
   { value: 'APPROVED', label: 'Ready' },
   { value: 'DRAFT', label: 'Draft' },
+  { value: 'IN_REVIEW', label: 'In review' },
+  { value: 'REJECTED', label: 'Rejected' },
   { value: 'SUPERSEDED', label: 'Older version' },
+  { value: 'ARCHIVED', label: 'Archived' },
   { value: 'FAILED', label: 'Needs attention' },
 ];
 
 export default function DocumentsPage() {
-  const { token, initializing, activeCompanyId } = useAuth();
+  const { token, initializing, activeCompanyId, user } = useAuth();
+  const {
+    previewDoc,
+    previewUrl,
+    previewLoading,
+    handlePreview,
+    closePreview,
+  } = useDocumentFilePreview<DocumentWithProject>();
+  const [params, setParams] = useSearchParams();
+  const requestedDocument = params.get('version');
+  const openedFromUrl = useRef<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | DocumentStatus>(
@@ -48,13 +69,34 @@ export default function DocumentsPage() {
         ),
     [query.data],
   );
+  const selected = documents.find(({ id }) => id === previewDoc?.id);
+  useEffect(() => {
+    if (!requestedDocument || openedFromUrl.current === requestedDocument)
+      return;
+    const match = documents.find(({ id }) => id === requestedDocument);
+    if (match) {
+      openedFromUrl.current = requestedDocument;
+      void handlePreview(match);
+    }
+  }, [documents, handlePreview, requestedDocument]);
+  const closeVersion = () => {
+    closePreview();
+    openedFromUrl.current = null;
+    if (requestedDocument) {
+      const next = new URLSearchParams(params);
+      next.delete('version');
+      setParams(next, { replace: true });
+    }
+  };
   const lifecycleCounts = useMemo(
     () =>
       documents.reduce(
         (counts, document) => {
           const status = document.lifecycleStatus ?? 'CURRENT';
-          if (status === 'FAILED') counts.failed += 1;
-          else if (status === 'SUPERSEDED') counts.superseded += 1;
+          if (status === 'FAILED' || document.approvalState === 'REJECTED')
+            counts.failed += 1;
+          else if (status === 'SUPERSEDED' || status === 'ARCHIVED')
+            counts.superseded += 1;
           else if (document.approvalState === 'APPROVED') counts.approved += 1;
           else counts.draft += 1;
           return counts;
@@ -78,14 +120,21 @@ export default function DocumentsPage() {
     });
   }, [documents, search, statusFilter]);
 
-  const downloadDocument = async (documentId: string, type: string) => {
+  const downloadDocument = async (
+    documentId: string,
+    type: string,
+    version: number,
+    format: DocumentFileFormat = 'pdf',
+  ) => {
     if (!token) return;
     setDownloadingId(documentId);
     try {
-      const url = URL.createObjectURL(await downloadDocumentFile(documentId));
+      const url = URL.createObjectURL(
+        await downloadDocumentFile(documentId, format),
+      );
       const link = document.createElement('a');
       link.href = url;
-      link.download = `${type}.pdf`;
+      link.download = `${type}-v${version}.${format}`;
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -188,7 +237,11 @@ export default function DocumentsPage() {
                     <button
                       type="button"
                       onClick={() =>
-                        downloadDocument(document.id, document.type)
+                        downloadDocument(
+                          document.id,
+                          document.type,
+                          document.version ?? 1,
+                        )
                       }
                       disabled={downloadingId === document.id}
                       className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
@@ -205,12 +258,13 @@ export default function DocumentsPage() {
                         Regenerate
                       </Link>
                     ) : null}
-                    <Link
-                      to={`/projects/${document.project.id}/compliance-package`}
+                    <button
+                      type="button"
+                      onClick={() => void handlePreview(document)}
                       className="rounded-md border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                     >
                       Open document
-                    </Link>
+                    </button>
                   </div>
                 </div>
               ))}
@@ -226,22 +280,62 @@ export default function DocumentsPage() {
           )}
         </div>
       </div>
+      <DocumentPreviewModal
+        isOpen={Boolean(selected)}
+        title={
+          selected
+            ? (DOCUMENT_LABELS[selected.type] ?? selected.type)
+            : 'Document preview'
+        }
+        url={previewUrl}
+        isLoading={previewLoading}
+        onClose={closeVersion}
+        details={
+          selected && (
+            <DocumentReviewPanel
+              key={selected.id}
+              document={selected}
+              versions={selected.project.documents}
+              projectId={selected.project.id}
+              companyId={activeCompanyId}
+              isOwner={selected.project.viewerRole === 'OWNER'}
+              canReview={
+                ['REVIEWER', 'APPROVER'].includes(
+                  selected.project.viewerRole,
+                ) ||
+                Boolean(
+                  user?.companies?.some(
+                    ({ companyId, role }) =>
+                      companyId === activeCompanyId && role === 'ADMIN',
+                  ),
+                )
+              }
+              onDownload={(format) =>
+                void downloadDocument(
+                  selected.id,
+                  selected.type,
+                  selected.version ?? 1,
+                  format,
+                )
+              }
+            />
+          )
+        }
+      />
     </AppShell>
   );
 }
 
 function getDocumentStatus(document: DocumentWithProject): DocumentStatus {
-  if (document.lifecycleStatus === 'FAILED') return 'FAILED';
-  if (document.lifecycleStatus === 'SUPERSEDED') return 'SUPERSEDED';
-  return document.approvalState === 'APPROVED' ? 'APPROVED' : 'DRAFT';
+  return document.lifecycleStatus && document.lifecycleStatus !== 'CURRENT'
+    ? document.lifecycleStatus
+    : (document.approvalState ?? 'DRAFT');
 }
 
 function getDocumentStatusLabel(document: DocumentWithProject) {
-  const status = getDocumentStatus(document);
-  return {
-    APPROVED: 'Ready',
-    DRAFT: 'Draft',
-    SUPERSEDED: 'Older version',
-    FAILED: 'Needs attention',
-  }[status];
+  return (
+    DOCUMENT_STATUS_OPTIONS.find(
+      ({ value }) => value === getDocumentStatus(document),
+    )?.label ?? 'Draft'
+  );
 }

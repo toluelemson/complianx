@@ -2,8 +2,14 @@ import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
 export type ReportGenerationJob = {
+  generationId?: string;
+  attempt?: number;
+  sectionId?: string;
+  replacementText?: string;
   projectId: string;
   userId: string;
+  companyId?: string;
+  regeneratedFromId?: string;
   documentTypes?: string[];
   operationId: string;
 };
@@ -31,6 +37,7 @@ export class ReportGenerationQueueService {
           'content-type': 'application/json',
         },
         body: JSON.stringify(job),
+        signal: AbortSignal.timeout(15_000),
       });
     } catch {
       throw new ServiceUnavailableException({

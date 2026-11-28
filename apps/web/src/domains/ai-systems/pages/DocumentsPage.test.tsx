@@ -19,6 +19,13 @@ vi.mock('@/platform/analytics/marketing', () => ({
   trackMarketingEvent: vi.fn(),
 }));
 vi.mock('../api', () => ({
+  downloadDocument: vi.fn().mockResolvedValue(new Blob()),
+  getDocumentTraceability: vi.fn().mockResolvedValue({
+    requirements: [],
+    sections: [],
+    evidence: [],
+    decisions: [],
+  }),
   listProjects: vi.fn().mockResolvedValue([
     {
       id: 'project-1',
@@ -69,8 +76,13 @@ describe('Document library', () => {
     expect(projectLinks).toHaveLength(2);
     expect(screen.getByText(/Version 2.*Ready/)).toBeInTheDocument();
     expect(projectLinks[0]).toHaveAttribute('href', '/projects/project-1');
-    expect(screen.getAllByRole('link', { name: 'Open document' })[0])
-      .toHaveAttribute('href', '/projects/project-1/compliance-package');
+    fireEvent.click(
+      screen.getAllByRole('button', { name: 'Open document' })[0],
+    );
+    expect(await screen.findByText('Audit packages')).toHaveAttribute(
+      'href',
+      '/projects/project-1/compliance-package',
+    );
   });
 
   it('filters documents by simple status and search words', async () => {
@@ -81,9 +93,14 @@ describe('Document library', () => {
     expect(screen.getByText(/Version 3.*Draft/)).toBeInTheDocument();
     expect(screen.queryByText(/Version 2.*Ready/)).not.toBeInTheDocument();
 
-    fireEvent.change(screen.getByRole('searchbox', { name: 'Find a document' }), {
-      target: { value: 'no match' },
-    });
-    expect(screen.getByText('No documents match your search.')).toBeInTheDocument();
+    fireEvent.change(
+      screen.getByRole('searchbox', { name: 'Find a document' }),
+      {
+        target: { value: 'no match' },
+      },
+    );
+    expect(
+      screen.getByText('No documents match your search.'),
+    ).toBeInTheDocument();
   });
 });

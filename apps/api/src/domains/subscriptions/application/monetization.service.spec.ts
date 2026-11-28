@@ -6,6 +6,7 @@ describe('MonetizationService document reservations', () => {
     project: { findUnique: jest.fn(), count: jest.fn() },
     company: { findUnique: jest.fn() },
     companyUsage: {
+      createMany: jest.fn(),
       upsert: jest.fn(),
       updateMany: jest.fn(),
       update: jest.fn(),
@@ -35,6 +36,7 @@ describe('MonetizationService document reservations', () => {
       plan: 'FREE',
     });
     prisma.companyUsage.upsert.mockResolvedValue({});
+    prisma.companyUsage.createMany.mockResolvedValue({ count: 1 });
     prisma.$transaction.mockImplementation(
       async (callback: (tx: typeof prisma) => unknown) => callback(prisma),
     );

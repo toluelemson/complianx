@@ -1,4 +1,8 @@
 import MarkdownIt from 'markdown-it';
+import {
+  coverFields,
+  type DocumentCover,
+} from '../../application/report-generation/document-publication';
 
 type Heading = { level: number; id: string; text: string };
 
@@ -36,7 +40,14 @@ function slugify(text: string) {
 }
 
 function renderWithAnchors(markdown: string) {
-  const md = new MarkdownIt({ html: false, linkify: true, typographer: true });
+  const md = new MarkdownIt({ html: false, linkify: false, typographer: true });
+  md.validateLink = (href) => {
+    if (!href.startsWith('https://') || href.length > 2048) return false;
+    const url = URL.parse(href);
+    return Boolean(url?.hostname && !url.username && !url.password);
+  };
+  md.renderer.rules.image = (tokens, index) =>
+    escapeHtml(tokens[index].content);
   const headings: Heading[] = [];
 
   const defaultHeadingOpen =
@@ -46,8 +57,7 @@ function renderWithAnchors(markdown: string) {
 
   md.renderer.rules.heading_open = (tokens, idx, options, env, self) => {
     const level = Number(tokens[idx].tag.substring(1));
-    // Only anchor h2/h3 for ToC clarity
-    if (level === 2 || level === 3) {
+    if (level <= 3) {
       const inline = tokens[idx + 1];
       let text = '';
       if (
@@ -56,11 +66,11 @@ function renderWithAnchors(markdown: string) {
         Array.isArray(inline.children)
       ) {
         text = inline.children
-          .filter((t: any) => t.type === 'text' || t.type === 'code_inline')
-          .map((t: any) => t.content)
+          .filter((token) => ['text', 'code_inline'].includes(token.type))
+          .map((token) => token.content)
           .join('');
       }
-      const id = slugify(text || `section-${idx}`);
+      const id = `section-${headings.length + 1}-${slugify(text).slice(0, 64) || 'heading'}`;
       tokens[idx].attrSet('id', id);
       headings.push({ level, id, text: text || id });
     }
@@ -74,7 +84,7 @@ function renderWithAnchors(markdown: string) {
 function renderToc(headings: Heading[]) {
   if (!headings.length) return '';
   const filtered = headings.filter((heading) => {
-    if (heading.level === 2) return true;
+    if (heading.level <= 2) return true;
     if (heading.level !== 3) return false;
     const normalized = heading.text.trim().toLowerCase();
     return normalized !== 'detailed findings';
@@ -82,7 +92,7 @@ function renderToc(headings: Heading[]) {
 
   const groups: Array<{ parent: Heading; children: Heading[] }> = [];
   for (const heading of filtered) {
-    if (heading.level === 2) {
+    if (heading.level <= 2) {
       groups.push({ parent: heading, children: [] });
       continue;
     }
@@ -100,7 +110,7 @@ function renderToc(headings: Heading[]) {
               .map(
                 (child) => `
                   <li>
-                    <button type="button" class="toc-link toc-link-sub" data-target="${child.id}">${child.text}</button>
+                    <a class="toc-link toc-link-sub" href="#${child.id}">${escapeHtml(child.text)}</a>
                   </li>`,
               )
               .join('')}
@@ -108,7 +118,7 @@ function renderToc(headings: Heading[]) {
         : '';
       return `
         <li class="toc-item">
-          <button type="button" class="toc-link" data-target="${parent.id}">${parent.text}</button>
+          <a class="toc-link" href="#${parent.id}">${escapeHtml(parent.text)}</a>
           ${childMarkup}
         </li>`;
     })
@@ -123,7 +133,12 @@ function renderToc(headings: Heading[]) {
   </div>`;
 }
 
-export function renderDocumentHtml(title: string, markdown: string) {
+export function renderDocumentHtml(
+  title: string,
+  markdown: string,
+  options?: { preview?: boolean; cover?: DocumentCover },
+) {
+  const cover = options?.cover;
   const { html: body, headings } = renderWithAnchors(markdown ?? '');
   const toc = renderToc(headings);
   const companyName = extractCoverField(markdown, 'Company') || 'Not provided';
@@ -138,8 +153,10 @@ export function renderDocumentHtml(title: string, markdown: string) {
   <html lang="en">
     <head>
       <meta charset="UTF-8" />
-      <base href="about:srcdoc" />
-      <title>${title}</title>
+      <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri ${options?.preview ? 'about:' : "'none'"}; form-action 'none'" />
+      <meta name="referrer" content="no-referrer" />
+      ${options?.preview ? '<base href="about:srcdoc" />' : ''}
+      <title>${escapeHtml(title)}</title>
       <style>
         @page {
           size: A4;
@@ -208,6 +225,30 @@ export function renderDocumentHtml(title: string, markdown: string) {
           background: rgba(45, 212, 191, 0.12);
           filter: blur(8px);
         }
+        .cover-versioned {
+          background: #f8fafc;
+          border-radius: 14px;
+          color: var(--ink);
+          padding: 2rem;
+        }
+        .cover.cover-versioned h1 {
+          color: var(--ink);
+          font-size: 30px;
+        }
+        .cover-versioned::before, .cover-versioned::after { display: none; }
+        .cover-versioned dl {
+          display: grid;
+          grid-template-columns: minmax(9rem, 1fr) 2fr;
+          margin: 1.5rem 0 0;
+          font-size: 13px;
+        }
+        .cover-versioned dt, .cover-versioned dd {
+          margin: 0;
+          padding: 0.45rem 0.5rem;
+          border-bottom: 1px solid var(--line);
+          overflow-wrap: anywhere;
+        }
+        .cover-versioned dt { font-weight: 600; }
         .cover-top {
           display: flex;
           justify-content: space-between;
@@ -486,28 +527,50 @@ export function renderDocumentHtml(title: string, markdown: string) {
           table {
             box-shadow: none;
           }
+          .cover-versioned { break-after: page; }
+          .versioned-report .content {
+            padding: 0.85rem 1rem 0;
+            border: 0;
+          }
+          .versioned-report .report-footer { display: none; }
+          .versioned-report .content h3 + table { table-layout: fixed; }
+          .versioned-report :is(th, td) { padding: 0.44rem 0.55rem; }
+          .versioned-report .content h1 {
+            font-size: 19pt;
+            letter-spacing: -0.02em;
+          }
+          table {
+            overflow: visible;
+            break-inside: auto;
+            page-break-inside: auto;
+            font-size: 10pt;
+          }
+          thead { display: table-header-group; }
+          tr { break-inside: avoid; }
+          th, td { overflow-wrap: anywhere; }
           .content {
             border-color: #e2e8f0;
           }
         }
       </style>
-      <script>
-        window.addEventListener('DOMContentLoaded', () => {
-          document.querySelectorAll('.toc-link[data-target]').forEach((link) => {
-            link.addEventListener('click', (event) => {
-              event.preventDefault();
-              const targetId = link.getAttribute('data-target');
-              if (!targetId) return;
-              const target = document.getElementById(targetId);
-              if (!target) return;
-              target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            });
-          });
-        });
-      </script>
     </head>
-    <body>
+    <body${cover ? ' class="versioned-report"' : ''}>
       <div class="report-shell">
+        ${
+          cover
+            ? `
+        <section class="cover cover-versioned">
+          <h1>${escapeHtml(cover.title)}</h1>
+          <dl>
+            ${coverFields(cover)
+              .map(
+                ([label, value]) =>
+                  `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`,
+              )
+              .join('')}
+          </dl>
+        </section>`
+            : `
         <section class="cover">
           <div class="cover-top">
             <div>
@@ -547,7 +610,8 @@ export function renderDocumentHtml(title: string, markdown: string) {
               Generated on<br />${generatedOn}
             </div>
           </div>
-        </section>
+        </section>`
+        }
 
         ${toc}
 
@@ -559,7 +623,7 @@ export function renderDocumentHtml(title: string, markdown: string) {
               AI compliance documentation service
             </div>
             <div>
-              Generated on ${generatedOn}
+              Generated on ${cover?.generatedAt.slice(0, 10) ?? generatedOn}
             </div>
           </div>
         </main>

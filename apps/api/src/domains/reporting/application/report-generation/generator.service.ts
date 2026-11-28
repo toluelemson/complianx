@@ -1,274 +1,954 @@
+import type {
+  DocumentDraftSection,
+  DocumentEvidencePassage,
+  DocumentReadiness,
+  DocumentRequirementTrace,
+  GenerationReadiness,
+} from '@complianx/contracts/ai-systems';
 import {
   BadRequestException,
-  Inject,
+  ConflictException,
   Injectable,
   Logger,
+  NotFoundException,
 } from '@nestjs/common';
+import {
+  Prisma,
+  type Document,
+  type DocumentGenerationDraft,
+  type DocumentContent,
+} from '@prisma/client';
+import { createHash, randomUUID } from 'node:crypto';
 import { PrismaService } from '../../../../platform/database/prisma.service';
 import { ProjectsService } from '../../../ai-systems/application/projects/projects.service';
-import { LlmService } from '../../../../platform/ai/llm.service';
-import { DocumentsService } from '../../../evidence/application/documents/documents.service';
-import { PdfService } from '../../../../platform/pdf/pdf.service';
-import { MonetizationService } from '../../../subscriptions/application/monetization.service';
-import { ReadinessService } from '../readiness/readiness.service';
-import { ReportCompositionService } from './report-composition.service';
 import {
-  FILE_STORAGE,
-  type FileStorage,
-} from '../../../../platform/files/file-storage.port';
+  DOCUMENT_PROMPT_VERSION,
+  LlmService,
+} from '../../../../platform/ai/llm.service';
+import {
+  asMarkdownText,
+  evidenceKey,
+  type DocumentRegulatoryContext,
+} from '../../../../platform/ai/document-output';
+import { EvidenceExtractionService } from '../../../evidence/application/extraction/evidence-extraction.service';
+import {
+  evidencePassageIndex,
+  focusReportSection,
+} from './section-evidence-retrieval';
+import {
+  DocumentFormatsService,
+  type RenderedDocumentFile,
+} from './document-formats.service';
+import { jsonRecord, publicationMarkdown } from './document-publication';
+import { MonetizationService } from '../../../subscriptions/application/monetization.service';
+import {
+  checkDocumentReadiness,
+  combineDocumentReadiness,
+} from '../readiness/document-readiness';
+import {
+  getDocumentDefinition,
+  type DocumentDefinition,
+} from './document-templates';
+import type { GenerationRunControl } from './document-generation-runs.service';
+import { validGroundingEvidence } from '../../../evidence/application/extraction/grounding-evidence-policy';
+import type { GeneratedDocumentType } from './document-types';
+import { ReportCompositionService } from './report-composition.service';
+import { AuditService } from '../../../audit/application/audit.service';
+import { canonicalizeManifest } from '../readiness-report/compliance-package-manifest';
+import {
+  currentReportObligations,
+  reportProjectSelect,
+  reportProfile,
+  type ReportProject,
+  resolveDocumentRegulatoryContext,
+  resolveDocumentRequirements,
+} from './document-regulatory-context';
+import { DOCUMENT_SPECS, resolveDocumentTypes } from './document-types';
 
-type GenerationMode = Parameters<LlmService['generate']>[0];
-
-const DOCUMENT_SPECS: Record<
-  string,
-  { label: string; mode: GenerationMode; framework?: string }
-> = {
-  technical_doc: {
-    label: 'EU AI Act Documentation Package',
-    mode: 'technical',
-    framework: 'EU AI Act',
-  },
-  model_card: {
-    label: 'Model Card',
-    mode: 'model_card',
-    framework: 'Model Card',
-  },
-  risk_assessment: {
-    label: 'Risk Assessment',
-    mode: 'risk',
-    framework: 'Risk',
-  },
-  nist_rmf_profile: {
-    label: 'NIST AI RMF Profile',
-    mode: 'nist_rmf',
-    framework: 'NIST AI RMF',
-  },
+type GenerationOptions = {
+  companyId?: string;
+  regeneratedFromId?: string;
+  sectionId?: string;
+  replacementText?: string;
+  run?: GenerationRunControl;
 };
+
+type PreparedInputs = {
+  input: {
+    profile: Record<string, unknown>;
+    sections: Record<string, unknown>;
+  };
+  regulatory: DocumentRegulatoryContext;
+  readiness: GenerationReadiness & { documents: DocumentReadiness[] };
+  traceability: DocumentRequirementTrace[];
+  templates: Array<{ type: GeneratedDocumentType } & DocumentDefinition>;
+  evidence: DocumentEvidencePassage[];
+  extraction: Array<{ artifactId: string; sectionName: string }>;
+  evidenceAppendix: string;
+};
+type PreparedGeneration = PreparedInputs & { sourceSnapshotId: string };
+type VersionBase = Pick<
+  Document,
+  'type' | 'templateVersion' | 'sourceSnapshotId' | 'lifecycleStatus'
+> & {
+  content: DocumentContent | null;
+};
+class VersionAllocationConflict extends Error {}
 
 @Injectable()
 export class GeneratorService {
-  private readonly storageBucket = 'documents';
   private readonly logger = new Logger(GeneratorService.name);
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly projectsService: ProjectsService,
     private readonly llmService: LlmService,
-    private readonly documentsService: DocumentsService,
-    private readonly pdfService: PdfService,
+    private readonly formats: DocumentFormatsService,
     private readonly monetization: MonetizationService,
-    private readonly readinessService: ReadinessService,
     private readonly composition: ReportCompositionService,
-    @Inject(FILE_STORAGE) private readonly storage: FileStorage,
+    private readonly audit: AuditService,
+    private readonly extraction: EvidenceExtractionService,
   ) {}
 
-  async getReadiness(projectId: string, userId: string) {
-    await this.projectsService.assertOwnership(projectId, userId);
-    const sections = await (this.prisma as any).section.findMany({
-      where: { projectId },
-      include: {
-        artifacts: {
-          select: { id: true },
-        },
-      } as any,
-    });
-    const obligations = await this.prisma.aiSystemObligation.findMany({
-      where: { projectId },
-      include: {
-        obligation: { select: { title: true } },
-        _count: { select: { evidence: true } },
+  async getReadiness(
+    projectId: string,
+    userId: string,
+    companyId?: string,
+    requestedTypes?: string[],
+  ) {
+    const owner = await this.projectsService.assertOwnership(
+      projectId,
+      userId,
+      companyId,
+    );
+    const types = resolveDocumentTypes(requestedTypes);
+    const project = await this.readProject(projectId, owner.companyId);
+    return combineDocumentReadiness(this.plan(project, types).documents);
+  }
+
+  async getRegenerationType(
+    projectId: string,
+    documentId: string,
+    userId: string,
+    companyId: string,
+    sectionId?: string,
+    edit = false,
+  ) {
+    await this.projectsService.assertOwnership(projectId, userId, companyId);
+    const original = await this.prisma.document.findFirst({
+      where: { id: documentId, projectId },
+      select: {
+        type: true,
+        templateVersion: true,
+        sourceSnapshotId: true,
+        lifecycleStatus: true,
+        content: true,
       },
     });
-    return this.readinessService.assess(
-      sections,
-      obligations.map((item) => ({
-        id: item.id,
-        title: item.obligation.title,
-        status: item.status,
-        evidenceCount: item._count.evidence,
-      })),
-    );
+    if (!original) throw new NotFoundException('Document not found');
+    if (edit && original.lifecycleStatus !== 'CURRENT')
+      throw new ConflictException('Only the current version can be edited.');
+    const type = resolveDocumentTypes([original.type])[0];
+    if (sectionId)
+      this.requireSectionBase(original, getDocumentDefinition(type), sectionId);
+    return type;
   }
 
   async generate(
     projectId: string,
     userId: string,
     requestedTypes?: string[],
-    operationId?: string,
+    operationId: string = randomUUID(),
+    options: GenerationOptions = {},
   ) {
-    await this.projectsService.assertOwnership(projectId, userId);
-    const sections = await (this.prisma as any).section.findMany({
-      where: { projectId },
-      include: {
-        artifacts: {
-          select: {
-            id: true,
-            originalName: true,
-            description: true,
-            createdAt: true,
-            status: true,
-            version: true,
-            checksum: true,
-            citationKey: true,
-            reviewComment: true,
-            reviewedAt: true,
-            reviewedBy: { select: { id: true, email: true } },
-          },
-          orderBy: { version: 'asc' },
-        },
-      } as any,
-    });
-    if (!sections.length) {
-      throw new BadRequestException('Please complete at least one section.');
-    }
-    const obligations = await this.prisma.aiSystemObligation.findMany({
-      where: { projectId },
-      include: {
-        obligation: { select: { title: true } },
-        _count: { select: { evidence: true } },
-      },
-    });
-    const readiness = this.readinessService.assess(
-      sections,
-      obligations.map((item) => ({
-        id: item.id,
-        title: item.obligation.title,
-        status: item.status,
-        evidenceCount: item._count.evidence,
-      })),
+    const ownerProject = await this.projectsService.assertOwnership(
+      projectId,
+      userId,
+      options.companyId,
     );
-    if (readiness.status === 'insufficient') {
-      throw new BadRequestException({
-        message:
-          'There is not enough structured project information to generate defensible documentation yet.',
-        code: 'READINESS_BLOCKED',
-        readiness,
-      });
-    }
-    const merged = this.composition.mergeSections(sections);
-    const appendixMarkdown = this.buildEvidenceAppendix(sections);
-    const regulatoryPack = await this.prisma.compliancePackVersion?.findFirst({
-      where: { key: 'eu-ai-act', status: 'PUBLISHED' },
-      orderBy: { publishedAt: 'desc' },
-      select: { version: true },
-    });
-    const orderedTypes = Object.keys(DOCUMENT_SPECS);
-    const filteredSelection = (requestedTypes ?? [])
-      .map((type) => type?.toString())
-      .filter((type): type is string => Boolean(type && DOCUMENT_SPECS[type]));
-    const selectionSet = new Set(filteredSelection);
-    const typesToGenerate =
-      selectionSet.size > 0
-        ? orderedTypes.filter((type) => selectionSet.has(type))
-        : orderedTypes;
-
-    const documents: Array<
-      Awaited<ReturnType<DocumentsService['createRecord']>>
-    > = [];
-    for (const type of typesToGenerate) {
-      const spec = DOCUMENT_SPECS[type];
-      if (!spec) {
-        continue;
-      }
-      const operationKey = operationId ? `${operationId}:${type}` : undefined;
-      if (operationKey) {
-        const existing = await this.prisma.document.findUnique({
-          where: { operationKey },
+    const types = resolveDocumentTypes(requestedTypes);
+    const completed = new Map<string, Document>();
+    const pending: {
+      type: (typeof types)[number];
+      operationKey: string;
+      keys: string[];
+      staged: DocumentGenerationDraft | null;
+    }[] = [];
+    for (const type of types) {
+      const operationKey = `${projectId}:${operationId}:${type}`;
+      // An operation acknowledged by the previous worker can be replayed after deployment.
+      const keys = [operationKey, `${operationId}:${type}`];
+      const existing = await this.findCompleted(
+        this.prisma,
+        projectId,
+        type,
+        keys,
+      );
+      if (existing) completed.set(type, existing);
+      else {
+        const staged = await this.prisma.documentGenerationDraft.findUnique({
+          where: { operationKey, projectId, type },
         });
-        if (existing) {
-          documents.push(existing);
-          continue;
-        }
+        pending.push({ type, operationKey, keys, staged });
       }
-      // Find previous document of this type to build a simple redline summary
-      const previous = await this.prisma.document.findFirst({
-        where: { projectId, type },
-        orderBy: { createdAt: 'desc' },
-      });
+    }
+    if (!pending.length) return types.map((type) => completed.get(type)!);
 
+    let base: VersionBase | null = null;
+    if (options.regeneratedFromId) {
+      base = await this.prisma.document.findFirst({
+        where: {
+          id: options.regeneratedFromId,
+          projectId,
+          type: { in: types },
+        },
+        select: {
+          type: true,
+          templateVersion: true,
+          sourceSnapshotId: true,
+          lifecycleStatus: true,
+          content: true,
+        },
+      });
+      if (!base || types.length !== 1)
+        throw new NotFoundException('Document not found');
+    }
+    const newTypes = pending
+      .filter(({ staged }) => !staged)
+      .map(({ type }) => type);
+    let prepared: PreparedGeneration | undefined;
+    const run = options.run;
+    for (const { type, operationKey, keys, staged } of pending) {
+      await run?.touch(this.prisma, 'PREPARING');
       const reservation = await this.monetization.reserveDocumentsForProject(
         projectId,
         1,
-        operationKey,
+        run?.reservationKey(operationKey) ?? `${operationKey}:${randomUUID()}`,
       );
-      let fileName: string | undefined;
       try {
-        const markdown = await this.llmService.generate(spec.mode, merged);
-        const readinessNotice =
-          readiness.status === 'partial'
-            ? this.buildReadinessNotice(readiness)
-            : '';
-        const changesSummary = previous
-          ? this.buildChangesSince(previous.createdAt, sections)
-          : '';
-        const finalMarkdown = [
-          this.buildProvenanceNotice(),
-          readinessNotice,
-          changesSummary,
-          markdown,
-          appendixMarkdown,
-        ]
-          .filter(Boolean)
-          .join('\n\n');
-        const html = this.composition.renderHtml(spec.label, finalMarkdown);
-        fileName = `${projectId}-${type}-${Date.now()}.pdf`;
-        const generatedFileName = fileName;
-        await this.storage.ensure(this.storageBucket);
-        const filePath = this.storage.resolve(this.storageBucket, fileName);
-        await this.pdfService.htmlToPdf(html, filePath);
+        await run?.touch();
+        let draft = staged;
+        if (!draft && options.replacementText && options.sectionId && base) {
+          draft = await this.stageManualDraft(
+            projectId,
+            type,
+            operationKey,
+            base,
+            options.sectionId,
+            options.replacementText,
+            userId,
+            run,
+          );
+        }
+        if (!draft) {
+          prepared ??= await this.prepareDrafts(
+            projectId,
+            ownerProject.companyId,
+            newTypes,
+            run,
+          );
+          const template = prepared.templates.find(
+            (entry) => entry.type === type,
+          );
+          if (!template) throw new Error('Missing document definition');
+          const revision = options.sectionId
+            ? {
+                sectionId: options.sectionId,
+                ...this.requireSectionBase(base, template, options.sectionId),
+              }
+            : undefined;
+          await run?.touch(this.prisma, 'GENERATING');
+          draft = await this.stageDraft(
+            projectId,
+            type,
+            operationKey,
+            prepared,
+            template,
+            run,
+            revision,
+          );
+        }
+        const record = await this.publishDraft(
+          draft,
+          type,
+          operationId,
+          keys,
+          userId,
+          ownerProject.companyId,
+          options,
+          reservation,
+        );
+        completed.set(type, record);
+      } catch (error) {
+        await this.releaseReservation(reservation);
+        throw error;
+      }
+    }
+    return types.map((type) => completed.get(type)!);
+  }
+
+  private async publishDraft(
+    draft: DocumentGenerationDraft,
+    type: GeneratedDocumentType,
+    operationId: string,
+    keys: string[],
+    userId: string,
+    companyId: string | null,
+    options: GenerationOptions,
+    reservation: Awaited<
+      ReturnType<MonetizationService['reserveDocumentsForProject']>
+    >,
+  ) {
+    const { projectId, operationKey } = draft;
+    const run = options.run;
+    const sections = draft.sections as unknown as DocumentDraftSection[];
+    const evidence = draft.evidence as unknown as DocumentEvidencePassage[];
+    const sourceIds = [
+      ...new Set([
+        draft.sourceSnapshotId,
+        ...sections.flatMap(({ sourceSnapshotId }) =>
+          sourceSnapshotId ? [sourceSnapshotId] : [],
+        ),
+      ]),
+    ];
+    const sources = await this.prisma.documentSourceSnapshot.findMany({
+      where: { id: { in: sourceIds }, projectId },
+      select: { id: true, content: true },
+    });
+    const source = jsonRecord(
+      sources.find(({ id }) => id === draft.sourceSnapshotId)?.content,
+    );
+    const profile = jsonRecord(jsonRecord(source.input).profile);
+    const fromProfile = (field: string) => {
+      const value = profile[field];
+      return typeof value === 'string' && value.trim() ? value : 'Not recorded';
+    };
+    const traceability = sourceIds.flatMap((id) => {
+      const trace = jsonRecord(
+        sources.find((row) => row.id === id)?.content,
+      ).traceability;
+      return Array.isArray(trace)
+        ? (trace as unknown as DocumentRequirementTrace[])
+        : [];
+    });
+    const requirements = [
+      ...new Map(
+        traceability.map((trace) => [trace.obligationId, trace]),
+      ).values(),
+    ];
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await run?.touch(this.prisma, 'RENDERING');
+      const history = await this.prisma.document.findMany({
+        where: { projectId, type },
+        orderBy: { version: 'desc' },
+        take: 20,
+        select: {
+          id: true,
+          version: true,
+          createdAt: true,
+          approvalState: true,
+        },
+      });
+      const id = randomUUID();
+      const version = (history[0]?.version ?? 0) + 1;
+      const createdAt = new Date();
+      const frameworkKey = getDocumentDefinition(type).frameworkKey;
+      const from = history.find(
+        (entry) => entry.id === options.regeneratedFromId,
+      );
+      const section = sections.find(
+        (entry) => entry.id === options.sectionId,
+      )?.title;
+      const change = options.replacementText
+        ? `Edited section ${section ?? ''}`
+        : section
+          ? `Regenerated section ${section}`
+          : options.regeneratedFromId
+            ? 'Regenerated document'
+            : 'Generated draft';
+      const finalMarkdown = publicationMarkdown(
+        draft.markdown,
+        sections,
+        evidence,
+        requirements,
+        history,
+        { version, createdAt },
+        from ? `${change} from version ${from.version}` : change,
+      );
+      const contentChecksum = createHash('sha256')
+        .update(finalMarkdown)
+        .digest('hex');
+      let beganPersistence = false;
+      let artifacts: RenderedDocumentFile[] = [];
+      try {
+        artifacts = await this.formats.render(id, {
+          cover: {
+            title: DOCUMENT_SPECS[type].label,
+            systemName: fromProfile('name'),
+            companyName: fromProfile('company'),
+            owner: fromProfile('responsibleOwner'),
+            version,
+            generatedAt: createdAt.toISOString(),
+            frameworkKey,
+            regulatoryContentVersion: draft.regulatoryContentVersion,
+            templateVersion: draft.templateVersion,
+          },
+          markdown: finalMarkdown,
+        });
+        const pdf = artifacts.find(({ format }) => format === 'pdf');
+        if (!pdf) throw new Error('PDF renderer returned no document');
+        beganPersistence = true;
         const record = await this.prisma.$transaction(async (tx) => {
-          await this.monetization.commitDocumentReservation(reservation, tx);
-          await tx.document.updateMany({
-            where: {
-              projectId,
-              type,
-              lifecycleStatus: 'CURRENT',
-            },
-            data: { lifecycleStatus: 'SUPERSEDED' },
+          await tx.$queryRaw`SELECT id FROM "Project" WHERE id = ${projectId} FOR UPDATE`;
+          await run?.touch(tx, 'PUBLISHING');
+          const existing = await this.findCompleted(tx, projectId, type, keys);
+          if (existing) return existing;
+          const current = await tx.document.findFirst({
+            where: { projectId, type, lifecycleStatus: 'CURRENT' },
+            select: { id: true, version: true },
           });
           const latest = await tx.document.aggregate({
             where: { projectId, type },
             _max: { version: true },
           });
-          return tx.document.create({
+          if ((latest._max.version ?? 0) + 1 !== version)
+            throw new VersionAllocationConflict();
+          if (
+            options.replacementText &&
+            current?.id !== options.regeneratedFromId
+          )
+            throw new ConflictException(
+              'The source version has changed. Open the current version to edit it.',
+            );
+          if (current) {
+            await tx.document.update({
+              where: { id: current.id },
+              data: { lifecycleStatus: 'SUPERSEDED' },
+            });
+          }
+          await this.monetization.commitDocumentReservation(reservation, tx);
+          const document = await tx.document.create({
             data: {
+              id,
               projectId,
               type,
-              url: generatedFileName,
+              url: pdf.storageKey,
               operationKey,
-              version: (latest._max.version ?? 0) + 1,
-              frameworkKey: 'eu-ai-act',
-              regulatoryContentVersion: regulatoryPack?.version,
+              operationId,
+              version,
+              createdAt,
+              frameworkKey: getDocumentDefinition(type).frameworkKey,
+              regulatoryContentVersion: draft.regulatoryContentVersion,
+              templateVersion: draft.templateVersion,
+              sourceSnapshotId: draft.sourceSnapshotId,
+              contentChecksum,
+              fileChecksum: pdf.checksum,
+              files: { create: artifacts },
+              modelId: draft.modelId,
+              promptVersion: draft.promptVersion,
+              regeneratedFromId: options.regeneratedFromId,
               approvalState: 'DRAFT',
               lifecycleStatus: 'CURRENT',
               provenanceStatus: 'PARTIAL',
             },
           });
-        });
-        documents.push(record);
-      } catch (error) {
-        if (fileName) {
-          try {
-            await this.storage.remove(this.storageBucket, fileName);
-          } catch (cleanupError) {
-            this.logger.error(
-              `Document file cleanup failed for ${projectId}/${type}`,
-              cleanupError as Error,
+          await tx.documentContent.create({
+            data: {
+              documentId: id,
+              sections: draft.sections as Prisma.InputJsonArray,
+              evidence: draft.evidence as Prisma.InputJsonArray,
+              markdown: finalMarkdown,
+            },
+          });
+          if (companyId) {
+            const auditContext = {
+              companyId,
+              projectId,
+              actorId: userId,
+              entityType: 'Document',
+            };
+            if (current) {
+              await this.audit.record(
+                {
+                  ...auditContext,
+                  entityId: current.id,
+                  action: 'DOCUMENT_SUPERSEDED',
+                  beforeSnapshot: { lifecycleStatus: 'CURRENT' },
+                  afterSnapshot: {
+                    lifecycleStatus: 'SUPERSEDED',
+                    nextVersionId: id,
+                  },
+                },
+                tx,
+              );
+            }
+            await this.audit.record(
+              {
+                ...auditContext,
+                entityId: id,
+                action: options.replacementText
+                  ? 'DOCUMENT_SECTION_EDITED'
+                  : options.regeneratedFromId
+                    ? 'DOCUMENT_REGENERATED'
+                    : 'DOCUMENT_GENERATED',
+                afterSnapshot: {
+                  version: document.version,
+                  sourceSnapshotId: draft.sourceSnapshotId,
+                  sectionId: options.sectionId ?? null,
+                  fileChecksum: pdf.checksum,
+                },
+              },
+              tx,
             );
           }
-        }
-        try {
-          await this.monetization.releaseDocumentReservation(reservation);
-        } catch (releaseError) {
-          this.logger.error(
-            `Document quota release failed for ${projectId}/${type}`,
-            releaseError as Error,
+          return document;
+        });
+        if (record.id !== id) {
+          await this.formats.discard(
+            artifacts.map(({ storageKey }) => storageKey),
           );
+          await this.releaseReservation(reservation);
         }
-        throw error;
+        return record;
+      } catch (error) {
+        // Preserve files when a database outage leaves the commit outcome unknown.
+        const committed = beganPersistence
+          ? await this.prisma.document
+              .findUnique({ where: { id } })
+              .catch(() => undefined)
+          : null;
+        if (committed) return committed;
+        if (committed === null)
+          await this.formats.discard(
+            artifacts.map(({ storageKey }) => storageKey),
+          );
+        if (!(error instanceof VersionAllocationConflict)) throw error;
       }
     }
-    return documents;
+    throw new ConflictException(
+      'Another generation published first. Resume generation to save a new version.',
+    );
+  }
+
+  private async readProject(projectId: string, companyId: string | null) {
+    const project = await this.prisma.$transaction(
+      (tx) =>
+        tx.project.findUnique({
+          where: { id: projectId, companyId },
+          select: reportProjectSelect,
+        }),
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+    );
+    if (!project) throw new NotFoundException('Project not found');
+    return project;
+  }
+
+  private plan(project: ReportProject, types: GeneratedDocumentType[]) {
+    const profile = reportProfile(project);
+    const regulatory = resolveDocumentRegulatoryContext(project);
+    const obligations = currentReportObligations(project);
+    const linked = new Set(
+      obligations.flatMap(({ evidence }) =>
+        evidence.flatMap(({ artifactId }) => (artifactId ? [artifactId] : [])),
+      ),
+    );
+    const now = new Date();
+    const sections = project.sections.map((section) => ({
+      ...section,
+      artifacts: section.artifacts.filter(
+        ({ projectId }) => projectId === project.id,
+      ),
+    }));
+    const sectionsByName = this.composition.mergeSections(sections);
+    const approvedEvidenceSections = new Set(
+      sections
+        .filter((section) =>
+          section.artifacts.some(
+            (artifact) =>
+              linked.has(artifact.id) &&
+              validGroundingEvidence(artifact, project.id, now),
+          ),
+        )
+        .map(({ name }) => name),
+    );
+    const evidenceCategories = new Set<string>(
+      project.documentationItems.map(({ documentType }) => documentType),
+    );
+    const documents = types.map((type) =>
+      checkDocumentReadiness(type, {
+        profile,
+        sections: sectionsByName,
+        regulatory,
+        evidenceCategories,
+        approvedEvidenceSections,
+      }),
+    );
+    return {
+      profile,
+      regulatory,
+      obligations,
+      linked,
+      sections,
+      sectionsByName,
+      documents,
+    };
+  }
+
+  private async prepareDrafts(
+    projectId: string,
+    companyId: string | null,
+    types: GeneratedDocumentType[],
+    run?: GenerationRunControl,
+  ): Promise<PreparedGeneration> {
+    if (run?.sourceSnapshotId) {
+      const source = await this.prisma.documentSourceSnapshot.findUnique({
+        where: { id: run.sourceSnapshotId, projectId },
+        select: { content: true },
+      });
+      if (!source) throw new Error('Generation input snapshot is missing');
+      return {
+        ...(source.content as unknown as PreparedInputs),
+        sourceSnapshotId: run.sourceSnapshotId,
+      };
+    }
+    const project = await this.readProject(projectId, companyId);
+    const plan = this.plan(project, types);
+    const readiness = combineDocumentReadiness(plan.documents);
+    if (readiness.status === 'insufficient') {
+      throw new BadRequestException({
+        message:
+          'Complete the missing project information before generating documents.',
+        code: 'READINESS_BLOCKED',
+        readiness,
+      });
+    }
+    const extracted = await this.extraction.capture(
+      projectId,
+      [...plan.linked],
+      new Date(),
+    );
+    const evidence = evidencePassageIndex(extracted, plan.obligations);
+    const inputs: PreparedInputs = {
+      input: { profile: plan.profile, sections: plan.sectionsByName },
+      regulatory: plan.regulatory,
+      traceability: resolveDocumentRequirements(
+        project,
+        new Set(evidence.map(({ artifactId }) => artifactId)),
+      ),
+      readiness: { ...readiness, documents: plan.documents },
+      templates: types.map((type) => ({
+        type,
+        ...getDocumentDefinition(type),
+      })),
+      evidence,
+      extraction: extracted.map(({ passages, ...artifact }) => ({
+        ...artifact,
+        passageCount: passages.length,
+      })),
+      evidenceAppendix: this.buildEvidenceAppendix(plan.sections),
+    };
+    const snapshot = JSON.parse(
+      JSON.stringify({
+        ...inputs,
+        sectionVersions: plan.sections.map(({ id, updatedAt }) => ({
+          id,
+          updatedAt,
+        })),
+      }),
+    ) as Prisma.InputJsonObject;
+    const checksum = createHash('sha256')
+      .update(canonicalizeManifest(snapshot))
+      .digest('hex');
+    const source = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Project" WHERE id = ${projectId} FOR UPDATE`;
+      const source =
+        (await tx.documentSourceSnapshot.findUnique({
+          where: { projectId_checksum: { projectId, checksum } },
+          select: { id: true },
+        })) ??
+        (await tx.documentSourceSnapshot.create({
+          data: { projectId, checksum, content: snapshot },
+          select: { id: true },
+        }));
+      await run?.touch(tx, 'GENERATING', source.id);
+      return source;
+    });
+    return { ...inputs, sourceSnapshotId: source.id };
+  }
+
+  private async stageDraft(
+    projectId: string,
+    type: GeneratedDocumentType,
+    operationKey: string,
+    prepared: PreparedGeneration,
+    template: DocumentDefinition,
+    run?: GenerationRunControl,
+    revision?: {
+      sectionId: string;
+      sections: DocumentDraftSection[];
+      evidence: DocumentEvidencePassage[];
+    },
+  ) {
+    const plan = prepared.readiness.documents.find(
+      ({ documentType }) => documentType === type,
+    );
+    if (!plan) throw new Error('Missing document template plan');
+    const provenance = {
+      sourceSnapshotId: prepared.sourceSnapshotId,
+      modelId: this.llmService.modelId,
+      promptVersion: DOCUMENT_PROMPT_VERSION,
+    };
+    const draft = await this.llmService.generateDraft(
+      DOCUMENT_SPECS[type].mode,
+      prepared.regulatory,
+      (title) =>
+        focusReportSection(
+          title,
+          prepared.input.profile,
+          prepared.input.sections,
+          prepared.regulatory,
+          prepared.extraction,
+          prepared.evidence,
+          template.sections.find((section) => section.title === title),
+        ),
+      plan.sections
+        .filter(({ id }) => !revision || revision.sectionId === id)
+        .map((checklist) => ({
+          id: checklist.id,
+          title: checklist.title,
+          checklist,
+          skip: checklist.checks.every(
+            ({ status }) => status === 'OUTSIDE_RECORDED_SCOPE',
+          )
+            ? 'EXCLUDED'
+            : checklist.checks.some(({ status }) => status === 'CAPTURED') ||
+                checklist.evidenceStatus === 'APPROVED_LINKS'
+              ? undefined
+              : 'GAP_ONLY',
+        })),
+      run?.forDocument(type, provenance),
+    );
+    const generated = draft.sections.map((section) =>
+      section.sourceSnapshotId
+        ? section
+        : {
+            ...section,
+            ...provenance,
+            generatedAt: new Date().toISOString(),
+          },
+    );
+    if (
+      revision &&
+      (generated.length !== 1 || generated[0].id !== revision.sectionId)
+    )
+      throw new Error('The regenerated section is missing');
+    const sections = revision
+      ? revision.sections.map((section) =>
+          section.id === revision.sectionId ? generated[0] : section,
+        )
+      : generated;
+    const cited = new Set(
+      sections.flatMap(({ claims }) =>
+        claims.flatMap(({ evidenceReferences }) =>
+          evidenceReferences.map(evidenceKey),
+        ),
+      ),
+    );
+    const evidence = new Map(
+      [...prepared.evidence, ...(revision?.evidence ?? [])]
+        .filter((passage) => cited.has(evidenceKey(passage)))
+        .map((passage) => [evidenceKey(passage), passage]),
+    );
+    const markdown = [
+      this.buildProvenanceNotice(),
+      plan.status === 'partial'
+        ? this.buildReadinessNotice(combineDocumentReadiness([plan]))
+        : '',
+      revision
+        ? this.llmService.renderDraft(
+            DOCUMENT_SPECS[type].mode,
+            prepared.regulatory,
+            sections,
+          )
+        : draft.markdown,
+      prepared.evidenceAppendix,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+    return this.saveDraft(
+      {
+        operationKey,
+        projectId,
+        type,
+        sourceSnapshotId: prepared.sourceSnapshotId,
+        templateVersion: plan.templateVersion,
+        regulatoryContentVersion: plan.regulatoryContentVersion,
+        modelId: this.llmService.modelId,
+        promptVersion: DOCUMENT_PROMPT_VERSION,
+        sections: JSON.parse(JSON.stringify(sections)) as Prisma.InputJsonValue,
+        evidence: [...evidence.values()],
+        markdown,
+      },
+      run,
+    );
+  }
+
+  private async stageManualDraft(
+    projectId: string,
+    type: GeneratedDocumentType,
+    operationKey: string,
+    base: VersionBase,
+    sectionId: string,
+    text: string,
+    actorId: string,
+    run?: GenerationRunControl,
+  ) {
+    const definition = getDocumentDefinition(type);
+    const original = this.requireSectionBase(base, definition, sectionId);
+    const source = base.sourceSnapshotId
+      ? await this.prisma.documentSourceSnapshot.findUnique({
+          where: { id: base.sourceSnapshotId, projectId },
+        })
+      : null;
+    if (!source || base.lifecycleStatus !== 'CURRENT')
+      throw new ConflictException('Open the current version to edit it.');
+    const input = source.content as unknown as PreparedInputs;
+    const section = original.sections.find(({ id }) => id === sectionId)!;
+    const edited: DocumentDraftSection = {
+      ...section,
+      generationStatus: 'EDITED',
+      reviewStatus: 'PENDING',
+      generatedAt: new Date().toISOString(),
+      editedById: actorId,
+      sourceSnapshotId: section.sourceSnapshotId ?? source.id,
+      modelId: undefined,
+      promptVersion: undefined,
+      claims: [
+        {
+          id: `${section.id}:1`,
+          text,
+          claimType: 'CUSTOMER_ASSERTION',
+          supportStatus: 'UNSUPPORTED',
+          requirementIds: [],
+          evidenceReferences: [],
+        },
+      ],
+    };
+    await run?.touch(this.prisma, 'GENERATING', source.id);
+    await run
+      ?.forDocument(type, {
+        sourceSnapshotId: edited.sourceSnapshotId ?? source.id,
+      })
+      .save(edited);
+    const sections = original.sections.map((item) =>
+      item.id === sectionId ? edited : item,
+    );
+    const cited = new Set(
+      sections.flatMap((item) =>
+        item.claims.flatMap((claim) =>
+          claim.evidenceReferences.map(evidenceKey),
+        ),
+      ),
+    );
+    const markup = this.llmService.renderDraft(
+      DOCUMENT_SPECS[type].mode,
+      input.regulatory,
+      sections,
+    );
+    return this.saveDraft(
+      {
+        operationKey,
+        projectId,
+        type,
+        sourceSnapshotId: source.id,
+        templateVersion: definition.version,
+        regulatoryContentVersion: input.readiness.documents.find(
+          (item) => item.documentType === type,
+        )?.regulatoryContentVersion,
+        modelId: 'human-edited',
+        promptVersion: 'human-edit-1',
+        sections: JSON.parse(JSON.stringify(sections)) as Prisma.InputJsonValue,
+        evidence: original.evidence.filter((item) =>
+          cited.has(evidenceKey(item)),
+        ),
+        markdown: [this.buildProvenanceNotice(), markup, input.evidenceAppendix]
+          .filter(Boolean)
+          .join('\n\n'),
+      },
+      run,
+    );
+  }
+
+  private saveDraft(
+    data: Prisma.DocumentGenerationDraftUncheckedCreateInput,
+    run?: GenerationRunControl,
+  ) {
+    const { projectId, operationKey, type } = data;
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Project" WHERE id = ${projectId} FOR UPDATE`;
+      await run?.touch(tx);
+      return (
+        (await tx.documentGenerationDraft.findUnique({
+          where: { operationKey, projectId, type },
+        })) ?? (await tx.documentGenerationDraft.create({ data }))
+      );
+    });
+  }
+
+  private requireSectionBase(
+    base: {
+      templateVersion: string | null;
+      content: DocumentContent | null;
+    } | null,
+    template: DocumentDefinition,
+    sectionId: string,
+  ) {
+    const sections = base?.content?.sections;
+    if (
+      base?.templateVersion !== template.version ||
+      !Array.isArray(sections) ||
+      !sections.some(
+        (section) =>
+          section &&
+          typeof section === 'object' &&
+          'id' in section &&
+          section.id === sectionId,
+      ) ||
+      !template.sections.some(({ id }) => id === sectionId)
+    ) {
+      throw new BadRequestException({
+        code: 'SECTION_REGENERATION_UNAVAILABLE',
+        message: 'This section requires a document using the current template.',
+      });
+    }
+    return {
+      sections: sections as unknown as DocumentDraftSection[],
+      evidence: (base.content?.evidence ??
+        []) as unknown as DocumentEvidencePassage[],
+    };
+  }
+
+  private findCompleted(
+    client: Prisma.TransactionClient,
+    projectId: string,
+    type: string,
+    keys: string[],
+  ) {
+    return client.document.findFirst({
+      where: { projectId, type, operationKey: { in: keys } },
+    });
+  }
+
+  private async releaseReservation(
+    reservation: Awaited<
+      ReturnType<MonetizationService['reserveDocumentsForProject']>
+    >,
+  ) {
+    await this.monetization
+      .releaseDocumentReservation(reservation)
+      .catch(() => {
+        this.logger.error('Could not release an unused document reservation.');
+      });
   }
 
   private buildEvidenceAppendix(
@@ -281,42 +961,45 @@ export class GeneratorService {
         version: number;
         status: string;
         checksum: string;
-        createdAt: Date;
         reviewComment: string | null;
-        reviewedAt: Date | null;
-        reviewedBy?: { email: string } | null;
+        expiresAt: Date | null;
+        validFrom: Date | null;
       }>;
     }>,
   ) {
     const sectionsWithArtifacts = sections.filter(
-      (section) => section.artifacts?.length,
+      ({ artifacts }) => artifacts.length,
     );
-    if (!sectionsWithArtifacts.length) {
-      return '';
-    }
-    const lines: string[] = ['## Evidence Appendix', ''];
-    sectionsWithArtifacts.forEach((section) => {
-      lines.push(`### ${this.formatSectionTitle(section.name)}`);
+    if (!sectionsWithArtifacts.length) return '';
+    const lines = [
+      '## Evidence inventory',
+      '',
+      'Evidence metadata provides leads for document review.',
+      '',
+    ];
+    const now = new Date();
+    for (const { name, artifacts } of sectionsWithArtifacts) {
       lines.push(
-        '| Citation | Artifact | Version | Status | Checksum | Notes |',
+        `### ${asMarkdownText(name.replaceAll('_', ' ').replace(/^\w/, (letter) => letter.toUpperCase()))}`,
+        '| Evidence | Review | SHA-256 |',
+        '| --- | --- | --- |',
       );
-      lines.push('| --- | --- | --- | --- | --- | --- |');
-      section.artifacts.forEach((artifact) => {
-        const notes = [
-          artifact.description?.replace(/\|/g, '\\|'),
-          artifact.reviewComment?.replace(/\|/g, '\\|'),
-          artifact.reviewedBy?.email
-            ? `Reviewed by ${artifact.reviewedBy.email}`
-            : undefined,
-        ]
+      for (const artifact of artifacts) {
+        const notes = [artifact.description, artifact.reviewComment]
           .filter(Boolean)
           .join(' · ');
+        const status =
+          artifact.expiresAt && artifact.expiresAt <= now
+            ? 'EXPIRED'
+            : artifact.validFrom && artifact.validFrom > now
+              ? 'NOT YET VALID'
+              : artifact.status;
         lines.push(
-          `| ${artifact.citationKey} | ${artifact.originalName.replace(/\|/g, '\\|')} | v${artifact.version} | ${artifact.status} | \`${artifact.checksum}\` | ${notes || ''} |`,
+          `| ${asMarkdownText(`${artifact.originalName} · ${artifact.citationKey} v${artifact.version}`)} | ${asMarkdownText([status, notes].filter(Boolean).join(' · '))} | ${asMarkdownText(artifact.checksum)} |`,
         );
-      });
+      }
       lines.push('');
-    });
+    }
     return lines.join('\n');
   }
 
@@ -340,16 +1023,16 @@ export class GeneratorService {
     const lines = [
       '## Readiness Notice',
       '',
-      `- **Readiness score:** ${readiness.score}%`,
-      `- **Summary:** ${readiness.summary}`,
+      `- **Documentation readiness:** ${readiness.score}%`,
+      `- **Summary:** ${asMarkdownText(readiness.summary)}`,
       `- **Missing critical fields:** ${
         readiness.missingCriticalFields.length
-          ? readiness.missingCriticalFields.join('; ')
+          ? readiness.missingCriticalFields.map(asMarkdownText).join(', ')
           : 'None flagged'
       }`,
       `- **Weak sections:** ${
         readiness.weakSections.length
-          ? readiness.weakSections.join('; ')
+          ? readiness.weakSections.map(asMarkdownText).join(', ')
           : 'None flagged'
       }`,
       '',
@@ -358,71 +1041,6 @@ export class GeneratorService {
       '---',
       '',
     ];
-    return lines.join('\n');
-  }
-
-  private formatSectionTitle(name: string) {
-    return name
-      .replace(/[_-]+/g, ' ')
-      .split(' ')
-      .filter(Boolean)
-      .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-      .join(' ');
-  }
-
-  private buildChangesSince(
-    since: Date,
-    sections: Array<{
-      name: string;
-      updatedAt: Date;
-      artifacts: Array<{
-        originalName: string;
-        createdAt: Date;
-      }>;
-    }>,
-  ) {
-    const changed = sections
-      .map((s) => {
-        const newArtifacts = (s.artifacts || []).filter(
-          (a) => a.createdAt > since,
-        );
-        return {
-          name: this.formatSectionTitle(s.name),
-          updated: s.updatedAt > since,
-          updatedAt: s.updatedAt,
-          newArtifacts,
-        };
-      })
-      .filter((s) => s.updated || s.newArtifacts.length > 0);
-
-    if (!changed.length) return '';
-
-    const dateStr = new Date(since).toLocaleString();
-    const lines: string[] = [
-      `## Changes Since ${dateStr}`,
-      '',
-      'The following sections were updated since the last generated document:',
-      '',
-    ];
-    changed.forEach((s) => {
-      const parts: string[] = [];
-      if (s.updated)
-        parts.push(`content updated (${s.updatedAt.toLocaleString()})`);
-      if (s.newArtifacts.length)
-        parts.push(`${s.newArtifacts.length} new artifact(s)`);
-      lines.push(`- ${s.name}: ${parts.join(' · ')}`);
-      if (s.newArtifacts.length) {
-        s.newArtifacts.slice(0, 5).forEach((a) => {
-          lines.push(
-            `  - New: ${a.originalName} (${a.createdAt.toLocaleString()})`,
-          );
-        });
-        if (s.newArtifacts.length > 5) {
-          lines.push(`  - …and ${s.newArtifacts.length - 5} more`);
-        }
-      }
-    });
-    lines.push('', '---', '');
     return lines.join('\n');
   }
 }
