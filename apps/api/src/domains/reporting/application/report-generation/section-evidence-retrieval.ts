@@ -80,7 +80,7 @@ export function focusReportSection(
   profile: Record<string, unknown>,
   sectionContent: Record<string, unknown>,
   regulatory: DocumentRegulatoryContext,
-  artifacts: ExtractedArtifact[],
+  artifacts: Array<Pick<ExtractedArtifact, 'artifactId' | 'sectionName'>>,
   passages: DocumentEvidencePassage[],
   definition?: DocumentSectionDefinition,
 ): DocumentSectionContext {

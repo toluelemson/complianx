@@ -15,6 +15,7 @@ import { ProjectsService } from '../../../ai-systems/application/projects/projec
 import { AuditService } from '../../../audit/application/audit.service';
 import { PrismaService } from '../../../../platform/database/prisma.service';
 import { evidenceKey } from '../../../../platform/ai/document-output';
+import { compareDocumentVersions } from './document-version-comparison';
 import { validGroundingEvidence } from '../extraction/grounding-evidence-policy';
 
 function storedSections(value: Prisma.JsonValue): DocumentDraftSection[] {
@@ -184,6 +185,54 @@ export class DocumentClaimsService {
         }),
       ),
     };
+  }
+
+  async compare(
+    documentId: string,
+    baseId: string,
+    userId: string,
+    companyId: string,
+  ) {
+    const projectDocument = await this.prisma.document.findUnique({
+      where: { id: documentId },
+      select: { projectId: true, type: true },
+    });
+    if (!projectDocument) throw new NotFoundException('Document not found');
+    await this.projects.assertAccess(
+      projectDocument.projectId,
+      userId,
+      companyId,
+      {
+        allowOwner: true,
+        allowReviewer: true,
+        allowApprover: true,
+        allowCompanyMember: true,
+      },
+    );
+    const versions = await this.prisma.document.findMany({
+      where: { ...projectDocument, id: { in: [documentId, baseId] } },
+      select: {
+        id: true,
+        version: true,
+        sourceSnapshotId: true,
+        sourceSnapshot: { select: { content: true, projectId: true } },
+        content: { select: { sections: true } },
+      },
+    });
+    const current = versions.find(({ id }) => id === documentId);
+    const base = versions.find(({ id }) => id === baseId);
+    if (!current || !base)
+      throw new NotFoundException('Document version not found');
+    const version = (record: typeof current) => ({
+      version: record.version,
+      sourceId: record.sourceSnapshotId,
+      source:
+        record.sourceSnapshot?.projectId === projectDocument.projectId
+          ? record.sourceSnapshot.content
+          : null,
+      sections: record.content ? storedSections(record.content.sections) : [],
+    });
+    return compareDocumentVersions(version(base), version(current));
   }
 
   async review(

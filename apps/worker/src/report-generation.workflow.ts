@@ -1,6 +1,9 @@
 import { task, workflow } from '@aikirun/workflow';
 
 export type ReportGenerationInput = {
+  generationId?: string;
+  attempt?: number;
+  sectionId?: string;
   projectId: string;
   userId: string;
   companyId?: string;

@@ -4,22 +4,18 @@ export const DOCUMENT_SPECS = {
   technical_doc: {
     label: 'EU AI Act Documentation Package',
     mode: 'technical',
-    frameworkKey: 'eu-ai-act',
   },
   model_card: {
     label: 'Model Card',
     mode: 'model_card',
-    frameworkKey: 'model-card',
   },
   risk_assessment: {
     label: 'Risk Assessment',
     mode: 'risk',
-    frameworkKey: 'risk-assessment',
   },
   nist_rmf_profile: {
     label: 'NIST AI RMF Profile',
     mode: 'nist_rmf',
-    frameworkKey: 'nist-ai-rmf',
   },
 } as const;
 
@@ -31,8 +27,12 @@ export const documentTypes = Object.keys(
 export function resolveDocumentTypes(requested?: string[]) {
   if (requested === undefined) return documentTypes;
   if (
+    !Array.isArray(requested) ||
     !requested.length ||
-    requested.some((value) => !Object.hasOwn(DOCUMENT_SPECS, value))
+    requested.some(
+      (value) =>
+        typeof value !== 'string' || !Object.hasOwn(DOCUMENT_SPECS, value),
+    )
   ) {
     throw new BadRequestException({
       code: 'UNSUPPORTED_DOCUMENT_TYPE',

@@ -67,6 +67,20 @@ export class DocumentsController {
     );
   }
 
+  @Get('documents/:id/compare/:baseId')
+  compare(
+    @Param('id') id: string,
+    @Param('baseId') baseId: string,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.claims.compare(
+      id,
+      baseId,
+      req.user.userId,
+      this.resolveCompanyId(req),
+    );
+  }
+
   @Patch('documents/:id/claims/:claimId/review')
   reviewClaim(
     @Param('id') id: string,

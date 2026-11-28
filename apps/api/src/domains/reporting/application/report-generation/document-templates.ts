@@ -17,6 +17,8 @@ export type DocumentSectionDefinition = {
 export type DocumentDefinition = {
   id: string;
   version: string;
+  frameworkKey: string;
+  contentVersion: 'assessment-pack' | 'AI RMF 1.0' | null;
   sections: DocumentSectionDefinition[];
 };
 
@@ -37,6 +39,8 @@ function clause(
 
 const annexIV: DocumentDefinition = {
   id: 'eu-ai-act-article-11-annex-iv',
+  frameworkKey: 'eu-ai-act',
+  contentVersion: 'assessment-pack',
   version: '2026-07-27.1',
   sections: [
     {
@@ -296,6 +300,8 @@ const definitions: Record<GeneratedDocumentType, DocumentDefinition> = {
   technical_doc: annexIV,
   model_card: {
     id: 'model-card',
+    frameworkKey: 'model-card',
+    contentVersion: null,
     version: '1.0.0',
     sections: [
       genericSection(
@@ -332,6 +338,8 @@ const definitions: Record<GeneratedDocumentType, DocumentDefinition> = {
   },
   risk_assessment: {
     id: 'risk-assessment',
+    frameworkKey: 'risk-assessment',
+    contentVersion: null,
     version: '1.0.0',
     sections: [
       genericSection(
@@ -366,6 +374,8 @@ const definitions: Record<GeneratedDocumentType, DocumentDefinition> = {
   },
   nist_rmf_profile: {
     id: 'nist-ai-rmf-profile',
+    frameworkKey: 'nist-ai-rmf',
+    contentVersion: 'AI RMF 1.0',
     version: '1.0.0',
     sections: [
       genericSection(

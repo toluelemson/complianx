@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { trackMarketingEvent } from '@/platform/analytics/marketing';
 import type {
@@ -19,6 +19,8 @@ import {
   regenerateProjectDocument,
   getBillingPlan,
   getBillingUsage,
+  listDocumentGenerationRuns,
+  manageDocumentGenerationRun,
 } from '../api';
 import { selectDocumentTypesForCredits } from '../lib/project-page-logic';
 
@@ -27,6 +29,7 @@ export function useProjectDocuments(
   token: string | undefined,
   isOwner: boolean,
   monetizationEnabled: boolean,
+  activeCompanyId: string | undefined,
   readiness?: GenerationReadiness,
   onDocumentsChanged?: () => void,
 ) {
@@ -39,7 +42,44 @@ export function useProjectDocuments(
   const [previewLoading, setPreviewLoading] = useState(false);
   const previewRequestRef = useRef(0);
   const previewUrlRef = useRef<string | null>(null);
-  const generationRefreshTimersRef = useRef<number[]>([]);
+  const queryClient = useQueryClient();
+  const completedRuns = useRef(new Map<string, number>());
+  const runsKey = ['document-generation-runs', projectId, activeCompanyId];
+  const runsQuery = useQuery({
+    queryKey: runsKey,
+    enabled: Boolean(projectId && token && activeCompanyId && isOwner),
+    queryFn: () => listDocumentGenerationRuns(projectId),
+    refetchInterval: (query) =>
+      query.state.data?.some(
+        ({ state }) => state === 'QUEUED' || state === 'RUNNING',
+      )
+        ? 2_000
+        : false,
+  });
+  const generationAction = useMutation({
+    mutationFn: ({ id, action }: { id: string; action: 'retry' | 'cancel' }) =>
+      manageDocumentGenerationRun(projectId, id, action),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: runsKey }),
+    onError: () =>
+      toast.error(
+        'Unable to update generation. Check its current status and try again.',
+      ),
+  });
+  useEffect(() => {
+    const runs = runsQuery.data ?? [];
+    if (
+      runs.some(
+        ({ id, completedDocuments }) =>
+          completedDocuments > (completedRuns.current.get(id) ?? 0),
+      )
+    ) {
+      onDocumentsChanged?.();
+      void queryClient.invalidateQueries({ queryKey: ['billing', 'usage'] });
+    }
+    completedRuns.current = new Map(
+      runs.map(({ id, completedDocuments }) => [id, completedDocuments]),
+    );
+  }, [runsQuery.data, onDocumentsChanged, queryClient]);
   const planQuery = useQuery<BillingPlan>({
     queryKey: ['billing', 'plan'],
     queryFn: getBillingPlan,
@@ -60,32 +100,26 @@ export function useProjectDocuments(
     !monetizationEnabled || (planQuery.data?.plan ?? 'FREE') !== 'FREE';
   const generateMutation = useMutation({
     mutationFn: (
-      request: { documentTypes: string[] } | { documentId: string },
+      request:
+        | { documentTypes: string[] }
+        | { documentId: string; sectionId?: string },
     ) =>
       'documentId' in request
-        ? regenerateProjectDocument(projectId, request.documentId)
+        ? request.sectionId
+          ? regenerateProjectDocument(
+              projectId,
+              request.documentId,
+              request.sectionId,
+            )
+          : regenerateProjectDocument(projectId, request.documentId)
         : generateProjectDocuments(projectId, request),
     onSuccess: () => {
-      generationRefreshTimersRef.current.forEach((timer) =>
-        window.clearTimeout(timer),
-      );
-      generationRefreshTimersRef.current = [
-        0, 3_000, 10_000, 30_000, 60_000,
-      ].map((delay) => window.setTimeout(() => onDocumentsChanged?.(), delay));
       trackMarketingEvent('package_generated');
       toast.success('Compliance documents are being prepared');
     },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: runsKey }),
     onError: () => toast.error('Failed to trigger document generation'),
   });
-
-  useEffect(
-    () => () => {
-      generationRefreshTimersRef.current.forEach((timer) =>
-        window.clearTimeout(timer),
-      );
-    },
-    [],
-  );
 
   useEffect(() => {
     if (
@@ -158,7 +192,11 @@ export function useProjectDocuments(
     }
     generateMutation.mutate({ documentTypes: selectedDocumentTypes });
   };
-  const handleRegenerate = (documentId: string, type: string) => {
+  const handleRegenerate = (
+    documentId: string,
+    type: string,
+    sectionId?: string,
+  ) => {
     if (!isOwner || generateMutation.isPending) return;
     if (hasMissingRequiredInformation([type])) {
       toast.error(
@@ -171,7 +209,7 @@ export function useProjectDocuments(
       toast.error('You have reached your document limit.');
       return;
     }
-    generateMutation.mutate({ documentId });
+    generateMutation.mutate({ documentId, sectionId });
   };
   const fetchBlob = async (docId: string) => {
     if (!token) throw new Error('Not authenticated');
@@ -263,6 +301,8 @@ export function useProjectDocuments(
       selectedDocumentTypes.includes(type),
     ) && selectedDocumentTypes.length === DEFAULT_DOCUMENT_SELECTION.length;
   return {
+    runsQuery,
+    generationAction,
     planQuery,
     usageQuery,
     selectedDocumentTypes,

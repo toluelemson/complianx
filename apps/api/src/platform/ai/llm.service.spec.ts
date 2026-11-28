@@ -108,6 +108,63 @@ describe('LlmService', () => {
     expect(post).toHaveBeenCalledTimes(6);
   });
 
+  it('checkpoints successful siblings of a failed section and charges usage only for provider responses', async () => {
+    const saved = new Map();
+    const control = {
+      checkActive: jest.fn(),
+      load: jest.fn((id: string) => saved.get(id)),
+      save: jest.fn((section: { id: string }) => {
+        saved.set(section.id, section);
+        return section;
+      }),
+      recordUsage: jest.fn(),
+    };
+    const template = [
+      { id: 'first', title: 'First' },
+      { id: 'second', title: 'Second' },
+    ];
+    const good = response(JSON.stringify(output));
+    Object.assign(good.data, {
+      usage: { prompt_tokens: 250, completion_tokens: 50 },
+    });
+    let fail = true;
+    post.mockImplementation(
+      async (_path, request: { messages: Array<{ content: string }> }) =>
+        fail && request.messages[1].content.includes('Section: First.')
+          ? response('incomplete')
+          : good,
+    );
+    const service = new LlmService(
+      new ConfigService({
+        LLM_BASE_URL: 'https://llm.local',
+        LLM_API_KEY: 'key',
+        LLM_INPUT_COST_PER_MILLION: '2',
+        LLM_OUTPUT_COST_PER_MILLION: '10',
+      }),
+    );
+    const generate = () =>
+      service.generateDraft(
+        'model_card',
+        regulatory,
+        () => ({ input: {}, regulatory, evidence }),
+        template,
+        control as never,
+      );
+    await expect(generate()).rejects.toBeInstanceOf(LlmDocumentOutputError);
+    expect(saved.has('second')).toBe(true);
+    expect(saved.has('first')).toBe(false);
+    expect(post).toHaveBeenCalledTimes(3);
+    expect(control.recordUsage).toHaveBeenCalledWith('second', {
+      inputTokens: 250,
+      outputTokens: 50,
+      estimatedCostUsd: 0.001,
+    });
+    fail = false;
+    const result = await generate();
+    expect(result.sections.map(({ id }) => id)).toEqual(['first', 'second']);
+    expect(post).toHaveBeenCalledTimes(4);
+  });
+
   it('throws a typed error when the provider rejects document credentials', async () => {
     post.mockRejectedValue({ response: { status: 401 } });
     await expect(

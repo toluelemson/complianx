@@ -12,16 +12,14 @@ import {
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { GeneratorService } from '../../application/report-generation/generator.service';
-import {
-  ReportGenerationQueueService,
-  type ReportGenerationJob,
-} from '../../application/report-generation/report-generation-queue.service';
+import { type ReportGenerationJob } from '../../application/report-generation/report-generation-queue.service';
+import { DocumentGenerationRunsService } from '../../application/report-generation/document-generation-runs.service';
 import { JwtAuthGuard } from '../../../../platform/auth/jwt-auth.guard';
 import type { AuthenticatedRequest } from '../../../../platform/auth/authenticated-request.type';
 import { CompanyContextService } from '../../../organizations/application/membership/company-context.service';
 import {
   GenerateDocumentsDto,
-  GenerationOperationDto,
+  RegenerateDocumentDto,
 } from '../dto/generate-documents.dto';
 
 @UseGuards(JwtAuthGuard)
@@ -29,7 +27,7 @@ import {
 export class GeneratorController {
   constructor(
     private readonly generatorService: GeneratorService,
-    private readonly queue: ReportGenerationQueueService,
+    private readonly runs: DocumentGenerationRunsService,
     private readonly companyContext: CompanyContextService,
   ) {}
 
@@ -61,13 +59,55 @@ export class GeneratorController {
     });
   }
 
+  @Get('runs')
+  listRuns(
+    @Param('projectId') projectId: string,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.runs.list(
+      projectId,
+      req.user.userId,
+      this.resolveCompanyId(req),
+    );
+  }
+
+  @Post('runs/:id/retry')
+  @HttpCode(HttpStatus.ACCEPTED)
+  retry(
+    @Param('projectId') projectId: string,
+    @Param('id') id: string,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.runs.retry(
+      projectId,
+      id,
+      req.user.userId,
+      this.resolveCompanyId(req),
+    );
+  }
+
+  @Post('runs/:id/cancel')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  cancel(
+    @Param('projectId') projectId: string,
+    @Param('id') id: string,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.runs.cancel(
+      projectId,
+      id,
+      req.user.userId,
+      this.resolveCompanyId(req),
+    );
+  }
+
   @Post(':documentId/regenerate')
   @HttpCode(HttpStatus.ACCEPTED)
   async regenerate(
     @Param('projectId') projectId: string,
     @Param('documentId') documentId: string,
     @Req() req: AuthenticatedRequest,
-    @Body() request: GenerationOperationDto,
+    @Body() request: RegenerateDocumentDto,
   ) {
     const companyId = this.resolveCompanyId(req);
     const type = await this.generatorService.getRegenerationType(
@@ -75,6 +115,7 @@ export class GeneratorController {
       documentId,
       req.user.userId,
       companyId,
+      request?.sectionId,
     );
     return this.enqueue({
       projectId,
@@ -83,6 +124,7 @@ export class GeneratorController {
       documentTypes: [type],
       operationId: request?.operationId ?? randomUUID(),
       regeneratedFromId: documentId,
+      sectionId: request?.sectionId,
     });
   }
 
@@ -94,20 +136,21 @@ export class GeneratorController {
   }
 
   private async enqueue(job: ReportGenerationJob) {
-    const readiness = await this.generatorService.getReadiness(
-      job.projectId,
-      job.userId,
-      job.companyId,
-      job.documentTypes,
-    );
-    if (readiness.status === 'insufficient') {
-      throw new BadRequestException({
-        message:
-          'Complete the missing project information before generating documents.',
-        code: 'READINESS_BLOCKED',
-        readiness,
-      });
-    }
-    return this.queue.enqueue(job);
+    return this.runs.enqueue(job, async () => {
+      const readiness = await this.generatorService.getReadiness(
+        job.projectId,
+        job.userId,
+        job.companyId,
+        job.documentTypes,
+      );
+      if (readiness.status === 'insufficient') {
+        throw new BadRequestException({
+          message:
+            'Complete the missing project information before generating documents.',
+          code: 'READINESS_BLOCKED',
+          readiness,
+        });
+      }
+    });
   }
 }

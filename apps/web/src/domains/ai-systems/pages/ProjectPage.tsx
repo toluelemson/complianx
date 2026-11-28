@@ -1,3 +1,4 @@
+import { DocumentGenerationProgress } from '../components/DocumentGenerationProgress';
 import { DocumentReadinessPanel } from '../components/DocumentReadinessPanel';
 // AI systems domain route.
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -222,6 +223,7 @@ export default function ProjectPage() {
     token,
     projectQuery.data?.viewerRole === 'OWNER',
     monetizationEnabled,
+    activeCompanyId ?? undefined,
     readinessQuery.data,
     () => queryClient.invalidateQueries({ queryKey: documentsQueryKey }),
   );
@@ -2146,12 +2148,15 @@ export default function ProjectPage() {
                       ? 'Generating...'
                       : 'Generate Documentation'}
                   </button>
-                  {generateMutation.isSuccess && (
-                    <p className="text-sm text-emerald-600">
-                      Generation in progress. Documents will appear below when
-                      ready.
-                    </p>
-                  )}
+                  <DocumentGenerationProgress
+                    runs={documents.runsQuery.data ?? []}
+                    isError={documents.runsQuery.isError}
+                    onRefresh={() => void documents.runsQuery.refetch()}
+                    busy={documents.generationAction.isPending}
+                    onAction={(id, action) =>
+                      documents.generationAction.mutate({ id, action })
+                    }
+                  />
                   {generateMutation.isError && (
                     <p className="text-sm text-rose-600">
                       {getApiErrorMessage(generateMutation.error) ??

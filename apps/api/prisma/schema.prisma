@@ -104,6 +104,7 @@ model Project {
   documents                Document[]
   documentSourceSnapshots  DocumentSourceSnapshot[]
   documentGenerationDrafts DocumentGenerationDraft[]
+  documentGenerationRuns   DocumentGenerationRun[]
   artifacts                SectionArtifact[]
   reminders                Reminder[]
   statusEvents             ProjectStatusEvent[]
@@ -192,8 +193,67 @@ model DocumentSourceSnapshot {
   createdAt DateTime   @default(now())
   documents Document[]
   drafts    DocumentGenerationDraft[]
+  runs      DocumentGenerationRun[]
 
   @@unique([projectId, checksum])
+}
+
+enum DocumentGenerationState {
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum DocumentGenerationPhase {
+  QUEUED
+  PREPARING
+  GENERATING
+  RENDERING
+  PUBLISHING
+}
+
+model DocumentGenerationRun {
+  id                 String                  @id @default(uuid())
+  projectId          String
+  project            Project                 @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  userId             String
+  companyId          String?
+  operationId        String
+  documentTypes      String[]
+  regeneratedFromId  String?
+  sectionId          String?
+  totalSections      Int
+  attempt            Int                     @default(1)
+  workerRunId        String?
+  state              DocumentGenerationState @default(QUEUED)
+  phase              DocumentGenerationPhase @default(QUEUED)
+  failureCode        String?
+  sourceSnapshotId   String?
+  sourceSnapshot     DocumentSourceSnapshot? @relation(fields: [sourceSnapshotId], references: [id], onDelete: Restrict)
+  sections           DocumentGenerationSection[]
+  createdAt          DateTime                @default(now())
+  updatedAt          DateTime                @updatedAt
+
+  @@unique([projectId, operationId])
+  @@index([projectId, updatedAt])
+  @@index([sourceSnapshotId])
+}
+
+model DocumentGenerationSection {
+  generationId     String
+  run              DocumentGenerationRun @relation(fields: [generationId], references: [id], onDelete: Cascade)
+  type             String
+  sectionId        String
+  section          Json?
+  modelCalls       Int                   @default(0)
+  unpricedCalls    Int                   @default(0)
+  inputTokens      Int                   @default(0)
+  outputTokens     Int                   @default(0)
+  estimatedCostUsd Float                 @default(0)
+
+  @@id([generationId, type, sectionId])
 }
 
 model DocumentGenerationDraft {

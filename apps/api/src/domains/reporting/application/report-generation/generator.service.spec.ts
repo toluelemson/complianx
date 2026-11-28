@@ -211,7 +211,7 @@ describe('GeneratorService document lifecycle', () => {
     );
     expect(prisma.document.findFirst).toHaveBeenCalledWith({
       where: { id: 'other-document', projectId: 'project-1' },
-      select: { type: true },
+      select: { type: true, templateVersion: true, content: true },
     });
   });
 

@@ -4,6 +4,7 @@ import {
   NotFoundException,
   type StreamableFile,
 } from '@nestjs/common';
+import type { DocumentDraftSection } from '@complianx/contracts/ai-systems';
 import { PrismaClient } from '@prisma/client';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, writeFile } from 'node:fs/promises';
@@ -13,8 +14,13 @@ import { ProjectsService } from '../../src/domains/ai-systems/application/projec
 import { AuditService } from '../../src/domains/audit/application/audit.service';
 import { DocumentClaimsService } from '../../src/domains/evidence/application/documents/document-claims.service';
 import { EvidenceExtractionService } from '../../src/domains/evidence/application/extraction/evidence-extraction.service';
-import type { LlmService } from '../../src/platform/ai/llm.service';
+import type {
+  DraftSectionDescriptor,
+  LlmService,
+} from '../../src/platform/ai/llm.service';
 import { DocumentsService } from '../../src/domains/evidence/application/documents/documents.service';
+import { DocumentGenerationRunsService } from '../../src/domains/reporting/application/report-generation/document-generation-runs.service';
+import type { ReportGenerationJob } from '../../src/domains/reporting/application/report-generation/report-generation-queue.service';
 import { GeneratorService } from '../../src/domains/reporting/application/report-generation/generator.service';
 import { ReportCompositionService } from '../../src/domains/reporting/application/report-generation/report-composition.service';
 import { MonetizationService } from '../../src/domains/subscriptions/application/monetization.service';
@@ -33,6 +39,7 @@ const audit = new AuditService(prisma as never);
 
 const llm = {
   modelId: 'fixture-model',
+  renderDraft: () => 'Fictional revised draft',
   generateDraft: jest
     .fn()
     .mockImplementation(
@@ -185,6 +192,7 @@ it('preserves approved file bytes through concurrent downloads and regeneration'
     }),
     expect.any(Function),
     expect.any(Array),
+    undefined,
   );
   await documents.submitReview(first.id, owner.id, company.id);
   const approved = await documents.approve(first.id, reviewer.id, company.id);
@@ -550,4 +558,235 @@ it('reuses a persisted canonical draft when rendering fails and inputs change', 
   } finally {
     mock.mockRestore();
   }
+});
+
+function runFixture() {
+  const jobs: ReportGenerationJob[] = [];
+  const runs = new DocumentGenerationRunsService(prisma as never, projects, {
+    async enqueue(job: ReportGenerationJob) {
+      jobs.push(job);
+      return { runId: `fixture-${job.attempt}`, operationId: job.operationId };
+    },
+  } as never);
+  const execute = (job: ReportGenerationJob) =>
+    runs.execute(job, (run, control) =>
+      generation.generate(
+        run.projectId,
+        run.userId,
+        run.documentTypes,
+        run.operationId,
+        {
+          run: control,
+          companyId: run.companyId ?? undefined,
+          regeneratedFromId: run.regeneratedFromId ?? undefined,
+          sectionId: run.sectionId ?? undefined,
+        },
+      ),
+    );
+  return { jobs, runs, execute };
+}
+
+function fixtureSection(
+  { id, title }: DraftSectionDescriptor,
+  gap = 'Synthetic signed test record',
+): DocumentDraftSection {
+  return {
+    id,
+    title,
+    templateSectionId: id,
+    generationStatus: 'GENERATED',
+    claims: [],
+    regulatoryReferences: [],
+    missingInformation: [{ description: gap }],
+  };
+}
+
+it('resumes a failed operation with its original inputs, preserves unaffected sections, and compares versions', async () => {
+  const { project, owner, company, outsider, otherCompany } = await fixture();
+  const { runs, jobs, execute } = runFixture();
+  const request = {
+    projectId: project.id,
+    userId: owner.id,
+    companyId: company.id,
+    operationId: 'durable-run',
+    documentTypes: ['model_card'],
+  };
+  const list = () => runs.list(project.id, owner.id, company.id);
+  await runs.enqueue(request);
+  const generationId = jobs[0].generationId!;
+  await expect(
+    runs.list(project.id, outsider.id, otherCompany.id),
+  ).rejects.toThrow();
+  await expect(
+    runs.cancel(project.id, generationId, outsider.id, otherCompany.id),
+  ).rejects.toThrow();
+
+  llm.generateDraft.mockImplementationOnce(
+    async (
+      ...[, , , template, control]: Parameters<LlmService['generateDraft']>
+    ) => {
+      const descriptor = template![0];
+      await control!.recordUsage(descriptor.id, {
+        inputTokens: 200,
+        outputTokens: 20,
+        estimatedCostUsd: 0.001,
+      });
+      await control!.save(fixtureSection(descriptor));
+      throw new Error('Fixture section failed');
+    },
+  );
+  await expect(execute(jobs[0])).rejects.toThrow('Fixture section failed');
+  const [failed] = await list();
+  expect(failed).toMatchObject({
+    id: generationId,
+    state: 'FAILED',
+    completedSections: 1,
+    completedDocuments: 0,
+    usage: {
+      inputTokens: 200,
+      outputTokens: 20,
+      modelCalls: 1,
+      estimatedCostUsd: 0.001,
+    },
+  });
+  await prisma.project.update({
+    where: { id: project.id },
+    data: { name: 'Updated fictional recruitment system' },
+  });
+  await runs.retry(project.id, generationId, owner.id, company.id);
+  expect(jobs[1].attempt).toBe(2);
+  await expect(execute(jobs[0])).resolves.toEqual({ documentIds: [] });
+
+  llm.generateDraft.mockImplementationOnce(
+    async (
+      ...[, , focus, template, control]: Parameters<LlmService['generateDraft']>
+    ) => {
+      expect(focus('Model details').input.profile).toMatchObject({
+        name: project.name,
+      });
+      expect(await control!.load(template![0].id)).toMatchObject({
+        id: template![0].id,
+      });
+      const sections = [];
+      for (const descriptor of template!) {
+        sections.push(
+          (await control!.load(descriptor.id)) ??
+            (await control!.save(fixtureSection(descriptor))),
+        );
+      }
+      return { markdown: 'First structured version', sections };
+    },
+  );
+  const {
+    documentIds: [baseId],
+  } = await execute(jobs[1]);
+  await expect(execute(jobs[1])).resolves.toEqual({ documentIds: [] });
+  expect((await list())[0]).toMatchObject({
+    state: 'COMPLETED',
+    attempt: 2,
+    completedSections: 5,
+    completedDocuments: 1,
+  });
+  const prior = await claims.traceability(baseId, owner.id, company.id);
+
+  const sectionId = prior.sections[0].id;
+  await runs.enqueue({
+    ...request,
+    operationId: 'selective-run',
+    sectionId,
+    regeneratedFromId: baseId,
+  });
+  llm.generateDraft.mockImplementationOnce(
+    async (
+      ...[, , focus, template, control]: Parameters<LlmService['generateDraft']>
+    ) => {
+      expect(template?.map(({ id }) => id)).toEqual([sectionId]);
+      expect(focus('Model details').input.profile).toMatchObject({
+        name: 'Updated fictional recruitment system',
+      });
+      return {
+        markdown: '',
+        sections: [
+          await control!.save(
+            fixtureSection(template![0], 'Updated fixture gap'),
+          ),
+        ],
+      };
+    },
+  );
+  const {
+    documentIds: [versionId],
+  } = await execute(jobs[2]);
+  const current = await claims.traceability(versionId, owner.id, company.id);
+  expect(current.sections.slice(1)).toEqual(prior.sections.slice(1));
+  expect(current.sections[0].missingInformation).toEqual([
+    { description: 'Updated fixture gap' },
+  ]);
+  await expect(
+    prisma.document.findUnique({ where: { id: versionId } }),
+  ).resolves.toMatchObject({
+    version: 2,
+    approvalState: 'DRAFT',
+    regeneratedFromId: baseId,
+  });
+  await expect(
+    claims.compare(versionId, baseId, owner.id, company.id),
+  ).resolves.toMatchObject({
+    version: 2,
+    baseVersion: 1,
+    sourceSnapshotChanged: true,
+    changedProfileFields: ['name'],
+    sections: [
+      expect.objectContaining({ id: sectionId, change: 'CHANGED' }),
+      ...prior.sections
+        .slice(1)
+        .map(({ id }) => expect.objectContaining({ id, change: 'UNCHANGED' })),
+    ],
+  });
+  await expect(
+    claims.compare(versionId, baseId, outsider.id, otherCompany.id),
+  ).rejects.toThrow();
+  expect(
+    await prisma.document.count({ where: { projectId: project.id } }),
+  ).toBe(2);
+  expect(
+    await prisma.companyUsage.findFirst({ where: { companyId: company.id } }),
+  ).toMatchObject({ docsGenerated: 2 });
+});
+
+it('cancels active publication and releases its quota reservation', async () => {
+  const { project, owner, company } = await fixture();
+  const { runs, jobs, execute } = runFixture();
+  await runs.enqueue({
+    projectId: project.id,
+    userId: owner.id,
+    companyId: company.id,
+    operationId: 'cancelled-run',
+    documentTypes: ['model_card'],
+  });
+  const id = jobs[0].generationId!;
+  llm.generateDraft.mockImplementationOnce(
+    async (
+      ...[, , , template, control]: Parameters<LlmService['generateDraft']>
+    ) => {
+      const section = await control!.save(fixtureSection(template![0]));
+      await runs.cancel(project.id, id, owner.id, company.id);
+      return { markdown: 'Unpublished fiction', sections: [section] };
+    },
+  );
+  await expect(execute(jobs[0])).resolves.toEqual({ documentIds: [] });
+  expect((await runs.list(project.id, owner.id, company.id))[0]).toMatchObject({
+    id,
+    state: 'CANCELLED',
+    completedSections: 1,
+    completedDocuments: 0,
+  });
+  expect(
+    await prisma.document.count({ where: { projectId: project.id } }),
+  ).toBe(0);
+  expect(
+    await prisma.documentQuotaReservation.findFirst({
+      where: { companyId: company.id },
+    }),
+  ).toMatchObject({ status: 'RELEASED' });
 });

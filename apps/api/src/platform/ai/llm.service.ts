@@ -26,6 +26,19 @@ export type DraftSectionDescriptor = {
   checklist?: DocumentTemplateChecklist;
   skip?: 'GAP_ONLY' | 'EXCLUDED';
 };
+export type ModelUsage = {
+  inputTokens: number;
+  outputTokens: number;
+  estimatedCostUsd: number | null;
+};
+
+export type DraftGenerationControl = {
+  checkActive(): Promise<void>;
+  load(sectionId: string): Promise<DocumentDraftSection | null | undefined>;
+  save(section: DocumentDraftSection): Promise<DocumentDraftSection>;
+  recordUsage(sectionId: string, usage: ModelUsage): Promise<void>;
+};
+
 export type DocumentSectionContext = {
   input: Record<string, unknown>;
   regulatory: DocumentRegulatoryContext;
@@ -97,17 +110,26 @@ export class LlmConfigurationError extends Error {
 export class LlmService {
   private readonly client: AxiosInstance | null;
   readonly modelId: string;
+  private readonly inputPrice: number | null;
+  private readonly outputPrice: number | null;
   private readonly logger = new Logger(LlmService.name);
 
   constructor(configService: ConfigService) {
     const baseURL = configService.get<string>('LLM_BASE_URL');
     const apiKey = configService.get<string>('LLM_API_KEY');
+    this.inputPrice = tokenPrice(
+      configService.get<string>('LLM_INPUT_COST_PER_MILLION'),
+    );
+    this.outputPrice = tokenPrice(
+      configService.get<string>('LLM_OUTPUT_COST_PER_MILLION'),
+    );
     this.modelId = configService.get<string>('LLM_MODEL') ?? 'gpt-4o-mini';
     this.client =
       baseURL && apiKey
         ? axios.create({
             baseURL,
             timeout: 60_000,
+            maxContentLength: 256 * 1024,
             headers: {
               Authorization: `Bearer ${apiKey}`,
               'Content-Type': 'application/json',
@@ -133,11 +155,12 @@ export class LlmService {
     if (!this.client)
       return 'LLM suggestions are disabled in this environment.';
     try {
-      return await this.requestText(
+      const result = await this.requestText(
         'Help the user complete an AI governance form.',
         'Return JSON with a short summary and a fields object keyed by the target form fields. ' +
           JSON.stringify(input),
       );
+      return result.text;
     } catch (error) {
       const status = (error as { response?: { status?: number } }).response
         ?.status;
@@ -152,115 +175,106 @@ export class LlmService {
     regulatory: DocumentRegulatoryContext,
     focus: (title: string) => DocumentSectionContext,
     template?: DraftSectionDescriptor[],
+    control?: DraftGenerationControl,
   ): Promise<{ markdown: string; sections: DocumentDraftSection[] }> {
-    if (!this.client) throw new LlmConfigurationError();
-    try {
-      const requested =
-        template ??
-        documentSections[mode].map(
-          (title) =>
-            ({
-              id: title
-                .toLowerCase()
-                .replace(/[^a-z0-9]+/g, '-')
-                .replace(/-$/, ''),
-              title,
-            }) satisfies DraftSectionDescriptor,
-        );
-      const descriptors: DraftSectionDescriptor[] = requested;
-      const sections: DocumentDraftSection[] = [];
-      const concurrency = 3;
-      for (let index = 0; index < descriptors.length; index += concurrency) {
-        const batch = await Promise.all(
-          descriptors
-            .slice(index, index + concurrency)
-            .map(
-              async ({
-                id,
-                title,
-                checklist,
-                skip,
-              }): Promise<DocumentDraftSection> => {
-                const missingInformation =
-                  checklist?.checks.flatMap((check) =>
-                    check.status === 'MISSING' ||
-                    check.status === 'VERIFY_APPLICABILITY'
-                      ? [
-                          {
-                            description:
-                              check.status === 'VERIFY_APPLICABILITY'
-                                ? `Confirm whether ${check.label.toLowerCase()} applies.`
-                                : check.label,
-                          },
-                        ]
-                      : [],
-                  ) ?? [];
-                if (skip) {
-                  return {
-                    id,
-                    title,
-                    templateSectionId: id,
-                    generationStatus: skip,
-                    reviewStatus: 'PENDING',
-                    checklist,
-                    claims: [],
-                    regulatoryReferences: [],
-                    missingInformation,
-                  };
-                }
-                const context = focus(title);
-                const response = await this.generateSection(
-                  mode,
-                  title,
-                  JSON.stringify(context),
-                  context.regulatory,
-                  context.evidence,
-                );
-                return {
-                  id,
-                  title,
-                  templateSectionId: id,
-                  generationStatus: 'GENERATED',
-                  reviewStatus: 'PENDING',
-                  checklist,
-                  claims: response.claims.map((claim, index) => ({
-                    ...claim,
-                    id: `${id}:${index + 1}`,
-                  })),
-                  regulatoryReferences: response.regulatoryReferences,
-                  missingInformation: [
-                    ...missingInformation,
-                    ...response.missingInformation,
-                    ...(context.input.evidenceGap === null ||
-                    typeof context.input.evidenceGap !== 'string'
-                      ? []
-                      : [{ description: context.input.evidenceGap }]),
-                  ],
-                };
-              },
-            ),
-        );
-        sections.push(...batch);
-      }
-      return {
-        markdown: this.renderDraft(mode, regulatory, sections),
-        sections,
-      };
-    } catch (error) {
-      const status = (error as { response?: { status?: number } }).response
-        ?.status;
-      if (status === 401 || status === 403) {
-        this.logger.warn(`LLM credentials were rejected for ${mode}`);
-        throw new LlmAuthenticationError();
-      }
-      this.logger.error(
-        `LLM generation failed for ${mode} (provider status: ${status ?? 'unknown'})`,
+    const descriptors =
+      template ??
+      documentSections[mode].map(
+        (title) =>
+          ({
+            id: title
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, '-')
+              .replace(/-$/, ''),
+            title,
+          }) satisfies DraftSectionDescriptor,
       );
-      if (error instanceof LlmDocumentOutputError) throw error;
-      throw new Error(
-        'The document model provider was unavailable. Retry generation.',
+    const sections: DocumentDraftSection[] = [];
+    const concurrency = 3;
+    for (let index = 0; index < descriptors.length; index += concurrency) {
+      await control?.checkActive();
+      const batch = await Promise.allSettled(
+        descriptors
+          .slice(index, index + concurrency)
+          .map(async (descriptor) => {
+            const saved = await control?.load(descriptor.id);
+            if (saved) return saved;
+            const section = await this.buildSection(
+              mode,
+              descriptor,
+              focus,
+              control,
+            );
+            return control ? control.save(section) : section;
+          }),
       );
+      for (const result of batch) {
+        if (result.status === 'rejected') throw result.reason;
+        sections.push(result.value);
+      }
     }
+    return { markdown: this.renderDraft(mode, regulatory, sections), sections };
+  }
+
+  private async buildSection(
+    mode: DocumentMode,
+    { id, title, checklist, skip }: DraftSectionDescriptor,
+    focus: (title: string) => DocumentSectionContext,
+    control?: DraftGenerationControl,
+  ): Promise<DocumentDraftSection> {
+    const missingInformation =
+      checklist?.checks.flatMap(({ status, label }) =>
+        status === 'MISSING' || status === 'VERIFY_APPLICABILITY'
+          ? [
+              {
+                description:
+                  status === 'MISSING'
+                    ? label
+                    : `Confirm whether ${label.toLowerCase()} applies.`,
+              },
+            ]
+          : [],
+      ) ?? [];
+    const base = {
+      id,
+      title,
+      templateSectionId: id,
+      reviewStatus: 'PENDING' as const,
+      checklist,
+    };
+    if (skip) {
+      return {
+        ...base,
+        generationStatus: skip,
+        claims: [],
+        regulatoryReferences: [],
+        missingInformation,
+      };
+    }
+    const context = focus(title);
+    const response = await this.generateSection(
+      mode,
+      id,
+      title,
+      context,
+      control,
+    );
+    return {
+      ...base,
+      generationStatus: 'GENERATED',
+      claims: response.claims.map((claim, index) => ({
+        ...claim,
+        id: `${id}:${index + 1}`,
+      })),
+      regulatoryReferences: response.regulatoryReferences,
+      missingInformation: [
+        ...missingInformation,
+        ...response.missingInformation,
+        ...(typeof context.input.evidenceGap === 'string'
+          ? [{ description: context.input.evidenceGap }]
+          : []),
+      ],
+    };
   }
 
   renderDraft(
@@ -281,10 +295,10 @@ export class LlmService {
 
   private async generateSection(
     mode: DocumentMode,
+    sectionId: string,
     title: string,
-    context: string,
-    regulatory: DocumentRegulatoryContext,
-    evidence: DocumentEvidenceReference[],
+    context: DocumentSectionContext,
+    control?: DraftGenerationControl,
   ) {
     const schema =
       title === 'System overview'
@@ -303,16 +317,52 @@ export class LlmService {
       'regulatoryReferences is an array of objects with reference equal to a supplied legal reference. Put legal references in that array only.',
       'missingInformation is an array of objects with description. Use empty arrays when information is unavailable. Keep claims concise and grounded.',
     ].join(' ');
-    const prompt = `Document type: ${mode}. Section: ${title}. Application data: ${context}`;
+    const prompt = `Document type: ${mode}. Section: ${title}. Application data: ${JSON.stringify(context)}`;
     for (let attempt = 0; attempt < 2; attempt++) {
-      const raw = await this.requestText(
-        system,
-        attempt
-          ? `${prompt}\nReturn a valid JSON object with the required fields and supplied references.`
-          : prompt,
-      );
+      await control?.checkActive();
+      let response: Awaited<ReturnType<LlmService['requestText']>>;
       try {
-        return parseDocumentSection(raw, title, schema, regulatory, evidence);
+        response = await this.requestText(
+          system,
+          attempt
+            ? `${prompt}\nReturn valid JSON with the required fields and supplied references.`
+            : prompt,
+          4_000,
+        );
+      } catch (error) {
+        if (error instanceof LlmConfigurationError) throw error;
+        const status = (error as { response?: { status?: number } } | undefined)
+          ?.response?.status;
+        if (status === 401 || status === 403)
+          throw new LlmAuthenticationError();
+        const transient =
+          axios.isAxiosError(error) &&
+          (status === 408 ||
+            status === 429 ||
+            (status !== undefined && status >= 500) ||
+            ['ECONNABORTED', 'ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN'].includes(
+              error.code ?? '',
+            ));
+        if (transient && attempt === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 750));
+          continue;
+        }
+        this.logger.warn(
+          `Document model request failed for ${mode} (status: ${status ?? 'unknown'})`,
+        );
+        throw new Error(
+          'The document model provider was unavailable. Retry generation.',
+        );
+      }
+      await control?.recordUsage(sectionId, response.usage);
+      try {
+        return parseDocumentSection(
+          response.text,
+          title,
+          schema,
+          context.regulatory,
+          context.evidence,
+        );
       } catch (error) {
         if (!(error instanceof LlmDocumentOutputError) || attempt === 1)
           throw error;
@@ -324,12 +374,14 @@ export class LlmService {
     throw new LlmDocumentOutputError(title);
   }
 
-  private async requestText(system: string, user: string) {
+  private async requestText(system: string, user: string, maxTokens?: number) {
     if (!this.client) throw new LlmConfigurationError();
     const response = await this.client.post<{
       choices?: { message?: { content?: unknown } }[];
+      usage?: { prompt_tokens?: unknown; completion_tokens?: unknown };
     }>('/v1/chat/completions', {
       model: this.modelId,
+      max_tokens: maxTokens,
       messages: [
         {
           role: 'system',
@@ -342,7 +394,22 @@ export class LlmService {
       ],
     });
     const content = response.data?.choices?.[0]?.message?.content;
-    return typeof content === 'string' ? content : '';
+    const input = usageCount(response.data?.usage?.prompt_tokens);
+    const output = usageCount(response.data?.usage?.completion_tokens);
+    return {
+      text: typeof content === 'string' ? content : '',
+      usage: {
+        inputTokens: input ?? 0,
+        outputTokens: output ?? 0,
+        estimatedCostUsd:
+          this.inputPrice !== null &&
+          this.outputPrice !== null &&
+          input !== null &&
+          output !== null
+            ? (input * this.inputPrice + output * this.outputPrice) / 1_000_000
+            : null,
+      },
+    };
   }
 
   private renderClassification(context: DocumentRegulatoryContext) {
@@ -420,4 +487,18 @@ export class LlmService {
       '',
     ];
   }
+}
+
+function tokenPrice(value?: string) {
+  const rate = value?.trim() ? Number(value) : NaN;
+  return Number.isFinite(rate) && rate >= 0 && rate <= 1_000_000 ? rate : null;
+}
+
+function usageCount(value: unknown) {
+  return typeof value === 'number' &&
+    Number.isSafeInteger(value) &&
+    value >= 0 &&
+    value <= 2_000_000
+    ? value
+    : null;
 }

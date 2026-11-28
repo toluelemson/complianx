@@ -71,6 +71,8 @@ vi.mock('../api', async () => {
     getProject: vi.fn(),
     getProjectSections: vi.fn(),
     getProjectDocuments: vi.fn(),
+    listDocumentGenerationRuns: vi.fn(),
+    manageDocumentGenerationRun: vi.fn(),
     getGenerationReadiness: vi.fn(),
     regenerateProjectDocument: vi.fn(),
     listTemplates: vi.fn(),
@@ -154,6 +156,7 @@ beforeEach(() => {
     })) as never,
   );
   mockedApi.getProjectDocuments.mockResolvedValue([]);
+  mockedApi.listDocumentGenerationRuns.mockResolvedValue([]);
   mockedApi.getGenerationReadiness.mockResolvedValue({
     status: 'ready',
     score: 100,
@@ -188,6 +191,46 @@ beforeEach(() => {
 });
 
 describe('document generation', () => {
+  it('renders saved generation progress on first load and resumes the saved run', async () => {
+    mockedApi.listDocumentGenerationRuns.mockResolvedValue([
+      {
+        id: 'incomplete-qa-run',
+        operationId: 'test-op',
+        documentTypes: ['model_card'],
+        sectionId: null,
+        state: 'FAILED',
+        phase: 'GENERATING',
+        attempt: 1,
+        completedSections: 2,
+        totalSections: 5,
+        completedDocuments: 0,
+        failureCode: 'INVALID_DOCUMENT_OUTPUT',
+        usage: {
+          modelCalls: 2,
+          inputTokens: 20,
+          outputTokens: 10,
+          estimatedCostUsd: null,
+        },
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+    ]);
+    mockedApi.manageDocumentGenerationRun.mockResolvedValue(undefined);
+    renderPage();
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Review & Generate' }),
+    );
+    expect(await screen.findByText(/2 of 5 sections/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Resume generation' }));
+    await waitFor(() =>
+      expect(mockedApi.manageDocumentGenerationRun).toHaveBeenCalledWith(
+        'project-1',
+        'incomplete-qa-run',
+        'retry',
+      ),
+    );
+    expect(mockedApi.regenerateProjectDocument).not.toHaveBeenCalled();
+  });
+
   it('queues a new draft for the selected document version', async () => {
     mockedApi.getProjectDocuments.mockResolvedValue([
       {

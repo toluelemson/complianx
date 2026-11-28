@@ -8,6 +8,8 @@ import type {
   BillingUsage,
   BulkTemplateAction,
   DocumentItem,
+  DocumentGenerationRun,
+  DocumentVersionComparison,
   FormValues,
   GenerationReadiness,
   ProjectDetail,
@@ -886,10 +888,38 @@ export async function generateProjectDocuments(
 export async function regenerateProjectDocument(
   projectId: string,
   documentId: string,
+  sectionId?: string,
 ) {
   const { data } = await api.post<{ runId: string; operationId: string }>(
     `/projects/${projectId}/generate/${documentId}/regenerate`,
-    {},
+    sectionId ? { sectionId } : {},
+  );
+  return data;
+}
+
+export async function listDocumentGenerationRuns(projectId: string) {
+  const { data } = await api.get<DocumentGenerationRun[]>(
+    `/projects/${projectId}/generate/runs`,
+  );
+  return data;
+}
+
+export async function manageDocumentGenerationRun(
+  projectId: string,
+  generationId: string,
+  action: 'retry' | 'cancel',
+) {
+  await api.post(
+    `/projects/${projectId}/generate/runs/${generationId}/${action}`,
+  );
+}
+
+export async function compareDocumentVersions(
+  documentId: string,
+  baseId: string,
+) {
+  const { data } = await api.get<DocumentVersionComparison>(
+    `/documents/${documentId}/compare/${baseId}`,
   );
   return data;
 }

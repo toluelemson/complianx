@@ -51,11 +51,11 @@ The source snapshot captures the inputs actually used by the generator. It conta
 | 3 | P1.1 Versioned Annex IV templates | VERIFIED |
 | 3 | P1.2 Document-specific readiness | VERIFIED |
 | 3 | P1.3 Canonical structured sections | VERIFIED |
-| 4 | P1.4 Durable generation pipeline | NOT_STARTED |
-| 4 | P1.5 Section retries, progress, cancellation and usage | NOT_STARTED |
-| 4 | P1.6 Selective regeneration and comparison | NOT_STARTED |
-| 4 | P1.7 Document framework metadata and type validation | IMPLEMENTED |
-| 4 | P1.8 HTML and PDF rendering security | NOT_STARTED |
+| 4 | P1.4 Durable generation pipeline | VERIFIED |
+| 4 | P1.5 Section retries, progress, cancellation and usage | VERIFIED |
+| 4 | P1.6 Selective regeneration and comparison | VERIFIED |
+| 4 | P1.7 Document framework metadata and type validation | VERIFIED |
+| 4 | P1.8 HTML and PDF rendering security | VERIFIED |
 | 5 | P2.1 PDF layout and metadata | NOT_STARTED |
 | 5 | P2.2 DOCX renderer | NOT_STARTED |
 | 5 | P2.3 Version-specific audit exports | NOT_STARTED |
@@ -116,3 +116,24 @@ Generation captures the source snapshot with the full template definition and ap
 Apply the additive [draft migration](../apps/api/prisma/migrations/20261128160000_document_template_drafts/migration.sql) with the updated API. Retain staged drafts when rolling back and preserve the source snapshots and immutable document records.
 
 Verification passed with 205 API tests, 79 web tests, 20 PostgreSQL integration tests, and 12 HTTP tests. The new tests cover the nine Annex IV categories and conditional subclauses, scope that still needs review, type-specific readiness, and reuse of a saved draft after a rendering error and project edit. Prisma validation, both TypeScript checks, and the build passed. Lint completed with warnings.
+
+## Milestone 4 generation runs and secure rendering
+
+The API authorizes the owner and validates the requested types before recording an idempotent project operation. The Aiki worker receives the durable run ID and attempt number. The callback matches that attempt and uses the stored request. Older accepted worker requests remain compatible. The worker reserves quota per document before preparing the immutable inputs and returns unused reservations on failure or cancellation.
+
+Each run pins the input snapshot and saves validated sections as they finish. Batches run up to three sections. A provider call has a 60-second timeout and one bounded retry for transient or invalid output. A failed attempt keeps successful sections, usage receipts and any published versions. Resume uses the original inputs, skips completed sections and stages, and charges the document quota once per published version. Token counts reflect provider responses. Configure the optional USD input and output rates per million tokens to record estimated costs where the provider reports usage.
+
+The project workspace fetches persisted progress on load and polls while runs are active. An owner can cancel or resume a stopped run. Cancellation blocks further writes and publication and releases unused quota. Provider requests already in flight can finish. A six-minute lease lets the next status or retry request recover a stopped worker. Publishing is serialized with cancellation through the project lock.
+
+- `GET /api/projects/:projectId/generate/runs` lists the owner's recent operation statuses and counts.
+- `POST /api/projects/:projectId/generate/runs/:id/retry` and `/cancel` transition a scoped run.
+- `POST /api/projects/:projectId/generate/:documentId/regenerate` accepts a canonical `sectionId` for current-template documents. It creates a draft revision and carries over untouched section provenance.
+- `GET /api/documents/:id/compare/:baseId` compares versions of the same project and type by substantive section changes, evidence, requirement links, recorded classification, and source fields.
+
+Document definitions own framework metadata. The Annex IV template resolves the recorded assessment pack. The NIST template pins AI RMF 1.0. Model cards and independent risk assessments carry their own framework keys. [NIST AI RMF](https://www.nist.gov/itl/ai-risk-management-framework)
+
+The Markdown renderer escapes headings and titles, uses unique fragment links, restricts external links to absolute HTTPS, and renders images as text. Public HTML previews run in a sandboxed frame. Chromium disables scripts, goes offline, and aborts page resource requests. Rendering has bounded input size and time. [Rendering tests](../apps/api/src/domains/reporting/infrastructure/rendering/templates.spec.ts) · [PDF isolation tests](../apps/api/src/platform/pdf/pdf.service.spec.ts)
+
+Apply the additive [run migration](../apps/api/prisma/migrations/20261128170000_document_generation_runs/migration.sql) before rolling out the matched API and worker. Drain or record the state of active jobs before switching versions. Keep run rows, snapshots and reservations during rollback. A run left waiting after a rollback can be resumed once its tracked callback is available again.
+
+Verification passed with 211 API tests, 80 web tests, 22 PostgreSQL integration tests, and 12 HTTP tests. Recovery tests resume the original snapshot after a project edit, save only one charged version per operation, preserve unaffected sections on regeneration, and block publication on cancellation. The populated migration, Prisma validation, API and web type checks, build and lint passed.

@@ -222,6 +222,44 @@ export type DocumentItem = {
   createdAt: string;
 };
 
+export type DocumentGenerationRun = {
+  id: string;
+  operationId: string;
+  documentTypes: string[];
+  sectionId: string | null;
+  attempt: number;
+  state: 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
+  phase: 'QUEUED' | 'PREPARING' | 'GENERATING' | 'RENDERING' | 'PUBLISHING';
+  completedSections: number;
+  totalSections: number;
+  completedDocuments: number;
+  failureCode: string | null;
+  usage: {
+    modelCalls: number;
+    inputTokens: number;
+    outputTokens: number;
+    estimatedCostUsd: number | null;
+  };
+  updatedAt: string;
+};
+
+export type DocumentVersionComparison = {
+  baseVersion: number;
+  version: number;
+  sourceSnapshotChanged: boolean;
+  changedProfileFields: string[];
+  changedInputSections: string[];
+  changedRequirementIds: string[];
+  classificationChanged: boolean;
+  sections: Array<{
+    id: string;
+    title: string;
+    change: 'ADDED' | 'REMOVED' | 'CHANGED' | 'UNCHANGED';
+    evidenceChanged: boolean;
+    requirementsChanged: boolean;
+  }>;
+};
+
 export type DocumentPassageReference = {
   artifactId: string;
   version: number;

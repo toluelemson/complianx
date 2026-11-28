@@ -24,3 +24,10 @@ export class GenerateDocumentsDto extends GenerationOperationDto {
   @IsIn(documentTypes, { each: true })
   documentTypes?: string[];
 }
+
+export class RegenerateDocumentDto extends GenerationOperationDto {
+  @ValidateIf((_, value: unknown) => value !== undefined)
+  @IsString()
+  @Matches(/^[a-z0-9-]{1,80}$/)
+  sectionId?: string;
+}

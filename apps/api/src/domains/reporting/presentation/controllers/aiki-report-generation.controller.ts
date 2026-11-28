@@ -10,6 +10,7 @@ import { ConfigService } from '@nestjs/config';
 import { timingSafeEqual } from 'node:crypto';
 import { GeneratorService } from '../../application/report-generation/generator.service';
 
+import { DocumentGenerationRunsService } from '../../application/report-generation/document-generation-runs.service';
 import type { ReportGenerationJob } from '../../application/report-generation/report-generation-queue.service';
 import { LlmDocumentOutputError } from '../../../../platform/ai/document-output';
 
@@ -18,6 +19,7 @@ export class AikiReportGenerationController {
   constructor(
     private readonly config: ConfigService,
     private readonly generator: GeneratorService,
+    private readonly runs: DocumentGenerationRunsService,
   ) {}
 
   @Post('report-generation')
@@ -36,6 +38,24 @@ export class AikiReportGenerationController {
       throw new ForbiddenException();
     }
     try {
+      if (job.generationId !== undefined) {
+        if (typeof job.generationId !== 'string' || !job.generationId)
+          throw new ForbiddenException();
+        return await this.runs.execute(job, (run, control) =>
+          this.generator.generate(
+            run.projectId,
+            run.userId,
+            run.documentTypes,
+            run.operationId,
+            {
+              companyId: run.companyId ?? undefined,
+              regeneratedFromId: run.regeneratedFromId ?? undefined,
+              sectionId: run.sectionId ?? undefined,
+              run: control,
+            },
+          ),
+        );
+      }
       const documents = await this.generator.generate(
         job.projectId,
         job.userId,

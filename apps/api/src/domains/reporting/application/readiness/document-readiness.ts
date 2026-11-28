@@ -4,10 +4,7 @@ import type {
   GenerationReadiness,
 } from '@complianx/contracts/ai-systems';
 import type { DocumentRegulatoryContext } from '../../../../platform/ai/document-output';
-import {
-  DOCUMENT_SPECS,
-  type GeneratedDocumentType,
-} from '../report-generation/document-types';
+import type { GeneratedDocumentType } from '../report-generation/document-types';
 import { getDocumentDefinition } from '../report-generation/document-templates';
 
 export type DocumentReadinessInput = {
@@ -129,10 +126,11 @@ export function checkDocumentReadiness(
     documentType: type,
     templateId: template.id,
     templateVersion: template.version,
-    frameworkKey: DOCUMENT_SPECS[type].frameworkKey,
-    regulatoryContentVersion: isAnnex
-      ? regulatory.regulatoryContentVersion
-      : null,
+    frameworkKey: template.frameworkKey,
+    regulatoryContentVersion:
+      template.contentVersion === 'assessment-pack'
+        ? regulatory.regulatoryContentVersion
+        : template.contentVersion,
     applicability,
     classificationReview: regulatory.reviewStatus,
     status,

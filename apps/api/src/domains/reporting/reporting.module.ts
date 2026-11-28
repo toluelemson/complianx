@@ -3,6 +3,7 @@ import { EvidenceExtractionService } from '../evidence/application/extraction/ev
 import { GeneratorService } from './application/report-generation/generator.service';
 import { GeneratorController } from './presentation/controllers/generator.controller';
 import { AikiReportGenerationController } from './presentation/controllers/aiki-report-generation.controller';
+import { DocumentGenerationRunsService } from './application/report-generation/document-generation-runs.service';
 import { ReportGenerationQueueService } from './application/report-generation/report-generation-queue.service';
 import { AiSystemsModule } from '../ai-systems/ai-systems.module';
 import { LlmModule } from '../../platform/ai/llm.module';
@@ -36,6 +37,7 @@ import { AuditModule } from '../audit/audit.module';
     GeneratorService,
     EvidenceExtractionService,
     ReportGenerationQueueService,
+    DocumentGenerationRunsService,
     ReadinessReportService,
     MonetizationService,
   ],

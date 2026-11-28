@@ -179,6 +179,31 @@ describe('API security (e2e)', () => {
         operationId: 'test-operation',
       }),
     );
+    const runsPath = `/api/projects/${first.body.id}/generate/runs`;
+    await http.get(runsPath).expect(401);
+    const { body: runs } = await http.get(runsPath).set(headers).expect(200);
+    expect(runs).toEqual([
+      expect.objectContaining({
+        operationId: 'test-operation',
+        state: 'QUEUED',
+        totalSections: 5,
+      }),
+    ]);
+    await http
+      .post(`/api/projects/${other.body.id}/generate/runs/${runs[0].id}/cancel`)
+      .set(headers)
+      .expect(404);
+    await http
+      .post(`${runsPath}/${runs[0].id}/cancel`)
+      .set(headers)
+      .expect(204);
+    await http
+      .get(runsPath)
+      .set(headers)
+      .expect(200)
+      .expect(({ body }) => {
+        expect(body[0].state).toBe('CANCELLED');
+      });
     const post = await http.get(download).set(headers).expect(200);
     expect(post.body).toEqual(content);
     expect(
