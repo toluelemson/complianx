@@ -17,7 +17,7 @@ import type {
   ProjectListItem,
   ProjectWorkflowAction,
 } from '@complianx/contracts/ai-systems';
-import { TRACKABLE_STEP_COUNT } from '@/domains/ai-systems/constants/steps';
+import { TRACKABLE_STEP_IDS } from '@/domains/ai-systems/constants/steps';
 import { DOCUMENT_LABELS } from '@/domains/ai-systems/constants/documents';
 import { useAuth } from '@/app/providers/AuthContext';
 import { trackMarketingEvent } from '@/platform/analytics/marketing';
@@ -106,11 +106,14 @@ export default function DashboardPage() {
       }> = [];
 
       ownedProjects.forEach((project) => {
-        const uniqueSections = new Set(
+        const savedSectionNames = new Set(
           (project.sections ?? []).map((section) => section.name),
         );
+        const savedStepCount = TRACKABLE_STEP_IDS.filter((id) =>
+          savedSectionNames.has(id),
+        ).length;
         const readiness = Math.round(
-          (uniqueSections.size / TRACKABLE_STEP_COUNT) * 100 || 0,
+          (savedStepCount / TRACKABLE_STEP_IDS.length) * 100 || 0,
         );
         readinessMap.set(project.id, readiness);
         const nextAction = project.workflowSummary?.nextAction;
