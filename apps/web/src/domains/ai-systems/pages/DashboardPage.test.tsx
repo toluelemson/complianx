@@ -149,4 +149,51 @@ describe('AI system onboarding entry', () => {
       '/projects/system-1/ai-system-profile',
     );
   });
+
+  it.each([
+    { savedCount: 6, expectedProgress: '100%' },
+    { savedCount: 5, expectedProgress: '83%' },
+  ])(
+    'shows $expectedProgress for $savedCount saved documentation sections plus evidence',
+    async ({ savedCount, expectedProgress }) => {
+      const timestamp = '2026-01-01T00:00:00.000Z';
+      const savedSections = [
+        'system_overview',
+        'model_info',
+        'data_governance',
+        'risk_assessment',
+        'human_oversight',
+        'monitoring',
+      ].slice(0, savedCount);
+      mockedApi.listProjects.mockResolvedValue([
+        {
+          id: 'system-1',
+          name: 'Retail assistant',
+          viewerRole: 'OWNER',
+          sections: [...savedSections, 'evidence'].map((name) => ({
+            id: name,
+            name,
+            updatedAt: timestamp,
+          })),
+          documents: [],
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        },
+      ]);
+
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <DashboardPage />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+
+      const row = await screen.findByRole('row', { name: /Retail assistant/i });
+      expect(row).toHaveTextContent(expectedProgress);
+    },
+  );
 });

@@ -87,6 +87,8 @@ export const STEP_CONFIG: StepConfig[] = [
   },
 ];
 
-export const TRACKABLE_STEP_COUNT = STEP_CONFIG.filter(
+export const TRACKABLE_STEP_IDS = STEP_CONFIG.filter(
   (step) => step.fields.length > 0,
-).length;
+).map((step) => step.id);
+
+export const TRACKABLE_STEP_COUNT = TRACKABLE_STEP_IDS.length;
