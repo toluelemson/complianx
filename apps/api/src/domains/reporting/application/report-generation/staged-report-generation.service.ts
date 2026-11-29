@@ -25,6 +25,7 @@ import {
   ForbiddenException,
   HttpException,
   Injectable,
+  Logger,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import {
@@ -111,6 +112,8 @@ export class ReportStageRetryError extends HttpException {
 
 @Injectable()
 export class StagedReportGenerationService {
+  private readonly logger = new Logger(StagedReportGenerationService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly projects: ProjectsService,
@@ -404,6 +407,11 @@ export class StagedReportGenerationService {
         };
       }
     } catch (error) {
+      if (error instanceof LlmDocumentOutputError) {
+        this.logger.warn(
+          `Invalid document output for ${type}/${request.sectionId} (operation: ${run.operationId}, attempt: ${request.attempt}, reason: ${error.reason})`,
+        );
+      }
       const failure = this.sectionFailure(error);
       await this.finishSection(
         run,
