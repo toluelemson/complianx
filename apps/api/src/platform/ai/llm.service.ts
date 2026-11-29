@@ -16,7 +16,7 @@ import {
   TechnicalOverviewOutput,
 } from './document-output';
 
-export const DOCUMENT_PROMPT_VERSION = 'document-draft-4';
+export const DOCUMENT_PROMPT_VERSION = 'document-draft-5';
 
 type DocumentMode = 'technical' | 'model_card' | 'risk' | 'nist_rmf';
 type GenerationMode = DocumentMode | 'section_helper';
@@ -327,11 +327,13 @@ export class LlmService {
       'Write a section of a draft AI system document from the application data.',
       'The regulatory record is authoritative. Use it as context without producing a classification or any compliance, applicability, or conformity verdict.',
       'State missing information as gaps. Keep customer assertions and recommendations separate. Describe proposed controls as recommendations.',
-      'Return only JSON with exactly these keys: claims, regulatoryReferences, missingInformation.',
+      'Return one JSON object with exactly three required arrays: claims, regulatoryReferences, missingInformation. Return empty arrays when needed; never use null.',
+      'Use at most 18 claims, 12 regulatory references, and 12 missing-information entries. Limit claim text to 1000 characters and gap descriptions to 500 characters.',
       'claims is an array of objects with text, claimType, supportStatus, requirementIds, and evidenceReferences.',
       'claimType must be CUSTOMER_ASSERTION, AI_ASSISTED_EXPLANATION, or RECOMMENDATION. Set supportStatus to UNSUPPORTED pending review.',
       'Add only supplied requirement IDs and evidence references. Copy artifactId, version, citationKey, and passageId exactly, including passageId when supplied. A reference identifies a passage for human review.',
-      'regulatoryReferences is an array of objects with reference equal to a supplied legal reference. Put legal references in that array only.',
+      'regulatoryReferences is an array of objects with reference equal to a supplied legal reference. Keep article and annex citations out of claim text and gap descriptions. Use an empty array if no legal references were supplied.',
+      'Leave requirementIds and evidenceReferences empty unless exact matches are available in the supplied data. Omit passageId when the supplied reference has no passage ID.',
       'missingInformation is an array of objects with description. Use empty arrays when information is unavailable. Keep claims concise and grounded.',
     ].join(' ');
     const prompt = `Document type: ${mode}. Section: ${title}. Application data: ${JSON.stringify(context)}`;
@@ -395,7 +397,7 @@ export class LlmService {
         )
           throw error;
         this.logger.warn(
-          `Invalid model output for ${title}; attempting one correction`,
+          `Invalid document output for ${mode}/${sectionId} (reason: ${error.reason})`,
         );
       }
     }

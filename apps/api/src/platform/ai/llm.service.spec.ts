@@ -100,6 +100,39 @@ describe('LlmService', () => {
     expect(post).toHaveBeenCalledTimes(6);
   });
 
+  it('reports an invalid reference for Manage and accepts a corrected response', async () => {
+    post
+      .mockResolvedValueOnce(
+        response(
+          JSON.stringify({
+            ...output,
+            regulatoryReferences: [{ reference: 'Invented reference' }],
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(response(JSON.stringify(output)));
+
+    const service = new LlmService(config);
+    const generateManage = () =>
+      service.generateDraftSection(
+        'nist_rmf',
+        { id: 'manage', title: 'Manage' },
+        () => ({ input: {}, regulatory, evidence }),
+        undefined,
+        1,
+      );
+
+    await expect(generateManage()).rejects.toMatchObject({
+      section: 'Manage',
+      reason: 'regulatory_reference',
+    });
+    await expect(generateManage()).resolves.toMatchObject({
+      id: 'manage',
+      generationStatus: 'GENERATED',
+    });
+    expect(post).toHaveBeenCalledTimes(2);
+  });
+
   it('fails after bounded attempts when the provider keeps sending invalid output', async () => {
     post.mockResolvedValue(response('{"claims":[{}]}'));
     await expect(
@@ -174,6 +207,22 @@ describe('LlmService', () => {
 });
 
 describe('document output validation', () => {
+  it('identifies the rejected rule without exposing the generated text', () => {
+    const invalid = {
+      ...output,
+      claims: [{ ...output.claims[0], text: 'The system is fully compliant.' }],
+    };
+    expect(() =>
+      parseDocumentSection(
+        JSON.stringify(invalid),
+        'Manage',
+        GeneratedDocumentSection,
+        regulatory,
+        evidence,
+      ),
+    ).toThrow(expect.objectContaining({ reason: 'legal_verdict' }));
+  });
+
   it.each([
     {
       ...output,

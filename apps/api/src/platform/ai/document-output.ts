@@ -135,7 +135,20 @@ export class TechnicalOverviewOutput extends GeneratedDocumentSection {}
 export class DocumentConclusionOutput extends GeneratedDocumentSection {}
 
 export class LlmDocumentOutputError extends Error {
-  constructor(readonly section: string) {
+  constructor(
+    readonly section: string,
+    readonly reason:
+      | 'size'
+      | 'json'
+      | 'schema'
+      | 'regulatory_reference'
+      | 'requirement_reference'
+      | 'evidence_reference'
+      | 'blank_text'
+      | 'legal_verdict'
+      | 'inline_legal_reference'
+      | 'no_attempt' = 'no_attempt',
+  ) {
     super(
       `The model returned invalid output for ${section}. Retry generation. If the issue persists, contact an administrator.`,
     );
@@ -155,7 +168,7 @@ export function parseDocumentSection(
   regulatory: DocumentRegulatoryContext,
   evidence: DocumentEvidenceReference[],
 ) {
-  if (content.length > 45_000) throw new LlmDocumentOutputError(title);
+  if (content.length > 45_000) throw new LlmDocumentOutputError(title, 'size');
   const trimmed = content.trim();
   const fencedJson =
     /^\x60\x60\x60(?:json)?\s*([\s\S]*?)\s*\x60\x60\x60$/i.exec(trimmed);
@@ -163,10 +176,10 @@ export function parseDocumentSection(
   try {
     value = JSON.parse(fencedJson?.[1] ?? trimmed);
   } catch {
-    throw new LlmDocumentOutputError(title);
+    throw new LlmDocumentOutputError(title, 'json');
   }
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new LlmDocumentOutputError(title);
+    throw new LlmDocumentOutputError(title, 'schema');
   }
   const output = plainToInstance(schema, value);
   if (
@@ -176,7 +189,7 @@ export function parseDocumentSection(
       validationError: { target: false, value: false },
     }).length
   ) {
-    throw new LlmDocumentOutputError(title);
+    throw new LlmDocumentOutputError(title, 'schema');
   }
 
   const provisions = new Set(regulatory.legalReferences);
@@ -189,21 +202,27 @@ export function parseDocumentSection(
   if (
     output.regulatoryReferences.some(
       ({ reference }) => !provisions.has(reference),
-    ) ||
-    output.claims.some(
-      (claim) =>
-        claim.requirementIds.some((id) => !requirements.has(id)) ||
-        claim.evidenceReferences.some((ref) => !passages.has(evidenceKey(ref))),
-    ) ||
-    materialText.some(
-      (text) =>
-        !text.trim() ||
-        explicitLegalVerdict.test(text) ||
-        inlineLegalReference.test(text),
     )
-  ) {
-    throw new LlmDocumentOutputError(title);
-  }
+  )
+    throw new LlmDocumentOutputError(title, 'regulatory_reference');
+  if (
+    output.claims.some(({ requirementIds }) =>
+      requirementIds.some((id) => !requirements.has(id)),
+    )
+  )
+    throw new LlmDocumentOutputError(title, 'requirement_reference');
+  if (
+    output.claims.some(({ evidenceReferences }) =>
+      evidenceReferences.some((ref) => !passages.has(evidenceKey(ref))),
+    )
+  )
+    throw new LlmDocumentOutputError(title, 'evidence_reference');
+  if (materialText.some((text) => !text.trim()))
+    throw new LlmDocumentOutputError(title, 'blank_text');
+  if (materialText.some((text) => explicitLegalVerdict.test(text)))
+    throw new LlmDocumentOutputError(title, 'legal_verdict');
+  if (materialText.some((text) => inlineLegalReference.test(text)))
+    throw new LlmDocumentOutputError(title, 'inline_legal_reference');
   return output;
 }
 
