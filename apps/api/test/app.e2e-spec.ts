@@ -4,6 +4,7 @@ import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from './../src/app.module';
 import { PrismaService } from '../src/platform/database/prisma.service';
+import { EmailService } from '../src/platform/email/email.service';
 import {
   FILE_STORAGE,
   type FileStorage,
@@ -15,11 +16,22 @@ process.env.MONETIZATION_ENABLED = 'false';
 
 describe('API security (e2e)', () => {
   let app: INestApplication<App>;
+  const sendVerificationEmail = jest.fn().mockResolvedValue(undefined);
 
   beforeEach(async () => {
+    sendVerificationEmail.mockClear();
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
+    })
+      .overrideProvider(EmailService)
+      .useValue({
+        sendVerificationEmail,
+        sendInvitation: jest.fn().mockResolvedValue(undefined),
+        sendPasswordReset: jest.fn().mockResolvedValue(undefined),
+        sendReminder: jest.fn().mockResolvedValue(undefined),
+        sendCustomEmail: jest.fn().mockResolvedValue(undefined),
+      } satisfies Pick<EmailService, keyof EmailService>)
+      .compile();
 
     app = moduleFixture.createNestApplication();
     app.setGlobalPrefix('api');
@@ -139,6 +151,7 @@ describe('API security (e2e)', () => {
       .expect(201);
     const companyId = signup.body.user.companyId;
     expect(companyId).toEqual(expect.any(String));
+    expect(sendVerificationEmail).toHaveBeenCalledWith(email, expect.any(String));
     const user = await app.get(PrismaService).user.findUniqueOrThrow({
       where: { email },
       select: { emailVerificationToken: true },
