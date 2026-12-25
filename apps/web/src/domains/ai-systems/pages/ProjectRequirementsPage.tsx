@@ -1,33 +1,31 @@
-import { useState } from 'react';
-import { Link, Navigate, useParams } from 'react-router-dom';
-import {
-  useMutation,
-  useQueries,
-  useQuery,
-  useQueryClient,
-} from '@tanstack/react-query';
-import { AppShell } from '@/app/layout/AppShell';
-import { useAuth } from '@/app/providers/AuthContext';
-import { HelpTooltip } from '@/shared/components/ui/help-tooltip';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { isAxiosError } from 'axios';
+import { ArrowRight, ChevronRight, ListChecks, Plus, TriangleAlert } from 'lucide-react';
+import { WorkspaceLink } from '@/app/layout/WorkspaceLink';
+import { useAuth } from '@/app/providers/AuthContext';
+import { Button } from '@/shared/components/ui/button';
+import { EmptyState } from '@/shared/components/ui/workspace';
+import { displayLabel } from '@/shared/utilities/display';
 import {
-  getProject,
-  linkObligationEvidence,
-  listObligationEvidence,
-  listProjectReviewers,
-  listProjectObligations,
-  updateProjectObligation,
-  unlinkObligationEvidence,
+  listObligationEvidence, updateProjectObligation,
+  type ProjectObligation,
 } from '../api';
+import { ComplianceList } from '../components/ComplianceList';
+import { Discussion } from '../components/Discussion';
 import { RequirementTraceability } from '../components/RequirementTraceability';
 import { RequirementMetadata } from '../components/RequirementMetadata';
-import { DOCUMENT_LABELS } from '../constants/documents';
+import { RequirementEvidence } from '../components/RequirementEvidence';
+import { useProjectAssignees } from '../hooks/useProjectAssignees';
+import { closedFinding, type ComplianceData, type projectEvidence, type WorkRow } from '../lib/compliance';
+import { supportingEvidence } from '../lib/requirement-workflow';
 
 const requirementStatusLabel = (status: string) =>
   ({
     NOT_STARTED: 'Not started',
     IN_PROGRESS: 'In progress',
     UNDER_REVIEW: 'Under review',
+    READY_FOR_REVIEW: 'Ready for review',
+    SATISFIED: 'Complete',
     COMPLETE: 'Complete',
     NOT_APPLICABLE: 'Not applicable',
   })[status] ?? status.replaceAll('_', ' ').toLowerCase();
@@ -40,80 +38,62 @@ const reviewStageLabel = (status: string) =>
     CHANGES_REQUESTED: 'Changes requested',
   })[status] ?? status.replaceAll('_', ' ').toLowerCase();
 
-export default function ProjectRequirementsPage() {
-  const { projectId = '' } = useParams<{ projectId: string }>();
-  const { token, initializing, activeCompanyId, user } = useAuth();
-  const client = useQueryClient();
-  const [filter, setFilter] = useState('ALL');
-  const [statusFilter, setStatusFilter] = useState('ALL');
-  const [ownerFilter, setOwnerFilter] = useState('ALL');
-  const [priorityFilter, setPriorityFilter] = useState('ALL');
-  const [categoryFilter, setCategoryFilter] = useState('ALL');
-  const query = useQuery({
-    queryKey: ['obligations', projectId, activeCompanyId],
-    enabled: Boolean(token && projectId && activeCompanyId),
-    queryFn: () => listProjectObligations(projectId),
+
+function requirementStatus(item: ProjectObligation, support?: ReturnType<typeof supportingEvidence>): Pick<WorkRow, 'status' | 'tone'> {
+  if (item.status === 'NOT_APPLICABLE') return { status: 'Not applicable', tone: 'neutral' };
+  if (item.approvalState === 'CHANGES_REQUESTED') return { status: 'Changes requested', tone: 'warning' };
+  if (!support?.ready) return { status: support?.links.length ? 'Replace evidence' : 'Needs evidence', tone: 'warning' };
+  if (!support.approvedCount) return { status: 'Evidence review', tone: 'pending' };
+  if (item.approvalState === 'APPROVED') return { status: 'Approved', tone: 'success' };
+  if (item.approvalState === 'READY_FOR_REVIEW') return { status: 'In review', tone: 'pending' };
+  return { status: 'Ready for review', tone: 'neutral' };
+}
+
+export function ProjectRequirementsPage({ evidence, addFinding, ...data }: ComplianceData & {
+  evidence: ReturnType<typeof projectEvidence>;
+  addFinding: (id: string) => void;
+}) {
+  const { project, requirements, findings } = data;
+  const rows = requirements.map(item => ({
+    id: item.id, title: item.obligation.title,
+    article: item.obligation.aiActArticle ?? item.obligation.legalReference,
+    category: item.obligation.key?.split('-')[0], owner: item.owner, priority: item.priority,
+    review: item.approvalState, count: item.evidence?.length ?? 0,
+    ...requirementStatus(item, evidence.get(item.id)),
+  }));
+  return <ComplianceList projectId={project.id} view="requirements" items={rows}
+    empty={<EmptyState icon={ListChecks} title="No requirements yet">
+      <p>Complete the applicability check to identify requirements for this system.</p>
+      <WorkspaceLink className="ndx-row-action" to={`/projects/${project.id}/classification`}>Open assessment <ArrowRight size={15}/></WorkspaceLink>
+    </EmptyState>}
+    row={id => {
+      const count = findings.filter(f => f.obligationId === id && !closedFinding(f)).length;
+      return count ? <span className="ndx-open-count"><TriangleAlert size={14}/>{count} {count === 1 ? 'finding' : 'findings'}</span> : null;
+    }}
+    detail={id => <RequirementDetail key={id} {...data} item={requirements.find(item => item.id === id)!}
+      findings={findings.filter(f => f.obligationId === id)} addFinding={addFinding} />}
+  />;
+}
+
+function RequirementDetail({
+  project, item, canReview, refresh, findings, canEdit, addFinding,
+}: ComplianceData & { item: ProjectObligation; addFinding: (id: string) => void; }) {
+  const { activeCompanyId } = useAuth();
+
+  const projectId = project.id;
+  const isOwner = project.viewerRole === 'OWNER';
+  const canPlan = isOwner || canReview;
+  const applicable = item.status !== 'NOT_APPLICABLE';
+  const evidenceQuery = useQuery({
+    queryKey: ['obligationEvidence', projectId, item.id, activeCompanyId],
+    queryFn: () => listObligationEvidence(projectId, item.id),
   });
-  const project = useQuery({
-    queryKey: ['project', projectId, activeCompanyId],
-    enabled: Boolean(token && projectId && activeCompanyId),
-    queryFn: () => getProject(projectId),
-  });
-  const canReview =
-    ['REVIEWER', 'APPROVER'].includes(project.data?.viewerRole ?? '') ||
-    user?.companies?.some(
-      (membership) =>
-        membership.companyId === activeCompanyId && membership.role === 'ADMIN',
-    );
-  const canEditEvidence = canReview || project.data?.viewerRole === 'OWNER';
-  const artifacts = (project.data?.sections ?? []).flatMap(
-    (section) => section.artifacts ?? [],
-  );
-  const documents = project.data?.documents ?? [];
-  const changeEvidence = useMutation({
-    mutationFn: async (
-      input: { obligationId: string } & (
-        | { unlinkId: string }
-        | { artifactId?: string; documentId?: string }
-      ),
-    ) => {
-      if ('unlinkId' in input) {
-        await unlinkObligationEvidence(
-          projectId,
-          input.obligationId,
-          input.unlinkId,
-        );
-      } else {
-        await linkObligationEvidence(projectId, input.obligationId, {
-          artifactId: input.artifactId,
-          documentId: input.documentId,
-        });
-      }
-    },
-    onSuccess: (_, input) => {
-      void Promise.all([
-        client.invalidateQueries({
-          queryKey: [
-            'obligationEvidence',
-            projectId,
-            input.obligationId,
-            activeCompanyId,
-          ],
-        }),
-        client.invalidateQueries({
-          queryKey: [
-            'obligation-traceability',
-            projectId,
-            input.obligationId,
-            activeCompanyId,
-          ],
-        }),
-        client.invalidateQueries({
-          queryKey: ['obligations', projectId, activeCompanyId],
-        }),
-      ]);
-    },
-  });
+  const evidence = evidenceQuery.data ?? [];
+  const support = supportingEvidence(evidence);
+  const reviewRequested = item.approvalState === 'READY_FOR_REVIEW';
+  const canRequest =
+    isOwner && ['DRAFT', 'CHANGES_REQUESTED'].includes(item.approvalState);
+  const canDecide = canReview && reviewRequested;
   const update = useMutation({
     mutationFn: (input: {
       id: string;
@@ -124,426 +104,244 @@ export default function ProjectRequirementsPage() {
       status?: 'UNDER_REVIEW' | 'IN_PROGRESS' | 'COMPLETE';
     }) =>
       updateProjectObligation(projectId, input.id, {
+        expectedClassificationId: item.classificationResultId ?? undefined,
         priority: input.priority,
         ownerId: input.ownerId,
         dueAt: input.dueAt,
         approvalState: input.approvalState,
         status: input.status,
       }),
-    onSuccess: () => {
-      void client.invalidateQueries({
-        queryKey: ['obligations', projectId, activeCompanyId],
-      });
-      void client.invalidateQueries({
-        queryKey: ['project-workflow-summary', projectId, activeCompanyId],
-      });
+    onSuccess: refresh,
+    onError: (error) => {
+      if (isAxiosError(error) && error.response?.status === 409) void refresh();
     },
   });
-  const membersQuery = useQuery({
-    queryKey: ['projectReviewers', projectId, activeCompanyId],
-    enabled: Boolean(token && projectId && activeCompanyId),
-    queryFn: () => listProjectReviewers(projectId),
-  });
-  const allItems = query.data ?? [];
-  const evidenceQueries = useQueries({
-    queries: allItems.map((item) => ({
-      queryKey: ['obligationEvidence', projectId, item.id, activeCompanyId],
-      enabled: Boolean(token && projectId && activeCompanyId),
-      queryFn: () => listObligationEvidence(projectId, item.id),
-    })),
-  });
-  const evidenceByRequirement = new Map(
-    allItems.map((item, index) => [
-      item.id,
-      evidenceQueries[index]?.data ?? [],
-    ]),
-  );
-  if (!initializing && !token) return <Navigate to="/login" replace />;
-  const items = (query.data ?? []).filter(
-    (item) =>
-      (filter === 'ALL' || item.approvalState === filter) &&
-      (statusFilter === 'ALL' || item.status === statusFilter) &&
-      (ownerFilter === 'ALL' || item.owner?.id === ownerFilter) &&
-      (priorityFilter === 'ALL' || item.priority === priorityFilter) &&
-      (categoryFilter === 'ALL' ||
-        (item.obligation.key ?? '').split('-')[0] === categoryFilter),
-  );
-  const categories = Array.from(
-    new Set(
-      allItems
-        .map((item) => (item.obligation.key ?? '').split('-')[0])
-        .filter(Boolean),
-    ),
-  );
+  const members = useProjectAssignees(project);
+
   return (
-    <AppShell title="Requirements" projectId={projectId}>
-      <div className="hz-console-content space-y-6">
-        <div>
-          <Link
-            to={`/projects/${projectId}/overview`}
-            className="text-sm text-slate-500 hover:text-sky-600"
-          >
-            ← Project overview
-          </Link>
-          <h1 className="mt-3 text-2xl font-semibold text-slate-900">
-            Requirements
-          </h1>
-          <span className="mt-2 inline-flex">
-            <HelpTooltip label="About requirements">
-              Start with the highlighted task. Planning controls and legal
-              metadata are shown on each requirement.
-            </HelpTooltip>
-          </span>
+    <div id={`requirement-${item.id}`} className="ndx-detail-body">
+        <p className="ndx-muted">
+          {requirementStatusLabel(item.status)} ·{' '}
+          {reviewStageLabel(item.approvalState)}
+        </p>
+
+      {applicable && evidenceQuery.data && (
+        <div className="ndx-notice ndx-next-task">
+          <strong>Start here</strong>
+          <p>{nextTask(item, support, canReview)}</p>
         </div>
-        <div className="flex flex-wrap justify-end gap-2">
-          <select
-            aria-label="Filter requirement status"
-            value={statusFilter}
-            onChange={(event) => setStatusFilter(event.target.value)}
-            className="rounded-lg border border-slate-200 px-3 py-2 text-sm"
-          >
-            <option value="ALL">All statuses</option>
-            <option value="NOT_STARTED">Not started</option>
-            <option value="IN_PROGRESS">In progress</option>
-            <option value="UNDER_REVIEW">Under review</option>
-            <option value="COMPLETE">Complete</option>
-          </select>
-          <div className="flex flex-wrap gap-2">
-            <select
-              aria-label="Filter requirement owner"
-              value={ownerFilter}
-              onChange={(event) => setOwnerFilter(event.target.value)}
-              className="rounded-lg border border-slate-200 px-3 py-2 text-sm"
-            >
-              <option value="ALL">All owners</option>
-              {Array.from(
-                new Map(
-                  allItems
-                    .filter((item) => item.owner)
-                    .map((item) => [item.owner!.id, item.owner!.email]),
-                ),
-              ).map(([id, email]) => (
-                <option key={id} value={id}>
-                  {email}
-                </option>
-              ))}
-            </select>
-            <select
-              aria-label="Filter requirement priority"
-              value={priorityFilter}
-              onChange={(event) => setPriorityFilter(event.target.value)}
-              className="rounded-lg border border-slate-200 px-3 py-2 text-sm"
-            >
-              <option value="ALL">All priorities</option>
-              <option value="LOW">Low</option>
-              <option value="MEDIUM">Medium</option>
-              <option value="HIGH">High</option>
-              <option value="CRITICAL">Critical</option>
-            </select>
-            <select
-              aria-label="Filter obligation category"
-              value={categoryFilter}
-              onChange={(event) => setCategoryFilter(event.target.value)}
-              className="rounded-lg border border-slate-200 px-3 py-2 text-sm"
-            >
-              <option value="ALL">All categories</option>
-              {categories.map((category) => (
-                <option key={category} value={category}>
-                  {category.replaceAll('_', ' ')}
-                </option>
-              ))}
-            </select>
-            <select
-              aria-label="Filter requirement approval state"
-              value={filter}
-              onChange={(event) => setFilter(event.target.value)}
-              className="rounded-lg border border-slate-200 px-3 py-2 text-sm"
-            >
-              <option value="ALL">All review stages</option>
-              <option value="DRAFT">Draft</option>
-              <option value="READY_FOR_REVIEW">Ready for review</option>
-              <option value="APPROVED">Approved</option>
-              <option value="CHANGES_REQUESTED">Changes requested</option>
-            </select>
-          </div>
-        </div>
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="space-y-3">
-            {items.map((item) => (
-              <article
-                key={item.id}
-                id={`requirement-${item.id}`}
-                className="rounded-xl border border-slate-100 p-4"
+      )}
+      <RequirementTraceability
+        projectId={projectId}
+        requirement={item}
+        evidence={evidence}
+      />
+      <RequirementMetadata requirement={item.obligation} />
+      {applicable && (
+        <section className="ndx-detail-section">
+          <h3 className="text-sm font-semibold text-slate-700">Planning</h3>
+          <div className="ndx-plan">
+            <label className="ndx-field">
+              Priority
+              <select
+                disabled={!canPlan || update.isPending}
+                aria-label={`Priority for ${item.obligation.title}`}
+                value={item.priority}
+                onChange={(event) =>
+                  update.mutate({
+                    id: item.id,
+                    priority: event.target.value,
+                  })
+                }
+                className="ndx-control"
               >
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <h2 className="font-semibold text-slate-900">
-                      {item.obligation.title}
-                    </h2>
-                    <p className="mt-1 text-xs text-slate-500">
-                      {requirementStatusLabel(item.status)} ·{' '}
-                      {reviewStageLabel(item.approvalState)}
-                    </p>
-                  </div>
-                </div>
-                <div className="mt-3 rounded-lg border border-sky-100 bg-sky-50 p-3 text-sm text-sky-950">
-                  <p className="font-semibold">Start here</p>
-                  <p className="mt-1">
-                    {nextTask(item, evidenceByRequirement.get(item.id) ?? [])}
-                  </p>
-                </div>
-                <RequirementTraceability
-                  projectId={projectId}
-                  requirement={item}
-                  evidence={evidenceByRequirement.get(item.id) ?? []}
-                />
-                {canEditEvidence && (
-                  <details className="mt-3 rounded-lg border border-slate-200 p-3 text-sm">
-                    <summary className="cursor-pointer font-medium">
-                      Manage linked evidence
-                    </summary>
-                    <ul className="my-2 space-y-1">
-                      {(evidenceByRequirement.get(item.id) ?? []).map(
-                        (link) => (
-                          <li
-                            key={link.id}
-                            className="flex items-center justify-between gap-2"
-                          >
-                            <span>
-                              {link.artifact?.originalName ??
-                                DOCUMENT_LABELS[link.document?.type ?? ''] ??
-                                link.document?.type ??
-                                'Linked evidence'}
-                            </span>
-                            <button
-                              type="button"
-                              className="hz-button hz-button--outline"
-                              disabled={changeEvidence.isPending}
-                              onClick={() =>
-                                changeEvidence.mutate({
-                                  obligationId: item.id,
-                                  unlinkId: link.id,
-                                })
-                              }
-                            >
-                              Remove link
-                            </button>
-                          </li>
-                        ),
-                      )}
-                    </ul>
-                    <label>
-                      Link existing evidence
-                      <select
-                        value=""
-                        className="ml-2 rounded border border-slate-300 p-1"
-                        disabled={changeEvidence.isPending}
-                        onChange={(event) => {
-                          const value = event.target.value;
-                          if (!value) return;
-                          const target = value.startsWith('doc:')
-                            ? { documentId: value.slice(4) }
-                            : { artifactId: value };
-                          changeEvidence.mutate({
-                            obligationId: item.id,
-                            ...target,
-                          });
-                        }}
-                      >
-                        <option value="">Choose a file</option>
-                        {artifacts
-                          .filter(
-                            (artifact) =>
-                              !(evidenceByRequirement.get(item.id) ?? []).some(
-                                (link) => link.artifact?.id === artifact.id,
-                              ),
-                          )
-                          .map((artifact) => (
-                            <option key={artifact.id} value={artifact.id}>
-                              {artifact.originalName} · v{artifact.version}
-                            </option>
-                          ))}
-                        {documents
-                          .filter(
-                            (document) =>
-                              !(evidenceByRequirement.get(item.id) ?? []).some(
-                                (link) => link.document?.id === document.id,
-                              ),
-                          )
-                          .map((document) => (
-                            <option
-                              key={document.id}
-                              value={`doc:${document.id}`}
-                            >
-                              {DOCUMENT_LABELS[document.type] ?? document.type}{' '}
-                              · v{document.version ?? 1}
-                            </option>
-                          ))}
-                      </select>
-                    </label>
-                    {changeEvidence.isError &&
-                      changeEvidence.variables?.obligationId === item.id && (
-                        <p role="alert" className="mt-2 text-rose-700">
-                          Could not update the evidence link. Try again.
-                        </p>
-                      )}
-                  </details>
-                )}
-                {update.isError && update.variables?.id === item.id && (
-                  <p role="alert" className="mt-3 text-sm text-rose-700">
-                    {isAxiosError<{ message?: string }>(update.error)
-                      ? (update.error.response?.data.message ??
-                        'Unable to save requirement')
-                      : 'Unable to save requirement'}
-                  </p>
-                )}
-                {item.status !== 'NOT_APPLICABLE' && (
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    {project.data?.viewerRole === 'OWNER' &&
-                      ['DRAFT', 'CHANGES_REQUESTED'].includes(
-                        item.approvalState,
-                      ) && (
-                        <button
-                          type="button"
-                          className="hz-button hz-button--outline"
-                          disabled={update.isPending}
-                          onClick={() =>
-                            update.mutate({
-                              id: item.id,
-                              status: 'UNDER_REVIEW',
-                              approvalState: 'READY_FOR_REVIEW',
-                            })
-                          }
-                        >
-                          Request requirement review
-                        </button>
-                      )}
-                    {canReview && item.approvalState === 'READY_FOR_REVIEW' && (
-                      <>
-                        <button
-                          type="button"
-                          className="hz-button hz-button--outline"
-                          disabled={update.isPending}
-                          onClick={() =>
-                            update.mutate({
-                              id: item.id,
-                              status: 'COMPLETE',
-                              approvalState: 'APPROVED',
-                            })
-                          }
-                        >
-                          Approve requirement
-                        </button>
-                        <button
-                          type="button"
-                          className="hz-button hz-button--outline"
-                          disabled={update.isPending}
-                          onClick={() =>
-                            update.mutate({
-                              id: item.id,
-                              status: 'IN_PROGRESS',
-                              approvalState: 'CHANGES_REQUESTED',
-                            })
-                          }
-                        >
-                          Request changes
-                        </button>
-                      </>
-                    )}
-                  </div>
-                )}
-                <section className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3">
-                  <h3 className="text-sm font-semibold text-slate-700">
-                    Planning and audit details
-                  </h3>
-                  <div className="mt-3 grid gap-3 md:grid-cols-3">
-                    <label className="text-xs font-semibold text-slate-600">
-                      Priority
-                      <select
-                        aria-label={`Priority for ${item.obligation.title}`}
-                        value={item.priority}
-                        onChange={(event) =>
-                          update.mutate({
-                            id: item.id,
-                            priority: event.target.value,
-                          })
-                        }
-                        className="mt-1 block w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-sm font-normal"
-                      >
-                        <option value="LOW">Low priority</option>
-                        <option value="MEDIUM">Medium priority</option>
-                        <option value="HIGH">High priority</option>
-                        <option value="CRITICAL">Critical priority</option>
-                      </select>
-                    </label>
-                    <label className="text-xs font-semibold text-slate-600">
-                      Due date
-                      <input
-                        type="date"
-                        aria-label={`Due date for ${item.obligation.title}`}
-                        value={item.dueAt ? item.dueAt.slice(0, 10) : ''}
-                        onChange={(event) =>
-                          update.mutate({
-                            id: item.id,
-                            dueAt: event.target.value,
-                          })
-                        }
-                        className="mt-1 block w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-sm font-normal"
-                      />
-                    </label>
-                    <label className="text-xs font-semibold text-slate-600">
-                      Owner
-                      <select
-                        aria-label={`Owner for ${item.obligation.title}`}
-                        value={item.owner?.id ?? ''}
-                        onChange={(event) =>
-                          event.target.value &&
-                          update.mutate({
-                            id: item.id,
-                            ownerId: event.target.value,
-                          })
-                        }
-                        disabled={
-                          update.isPending || !membersQuery.data?.length
-                        }
-                        className="mt-1 block w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-sm font-normal disabled:opacity-60"
-                      >
-                        <option value="">Unassigned</option>
-                        {(membersQuery.data ?? []).map((member) => (
-                          <option key={member.id} value={member.id}>
-                            {member.email}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
-                  <RequirementMetadata
-                    requirement={item.obligation}
-                    className="mt-4"
-                  />
-                </section>
-              </article>
-            ))}
-            {!items.length ? (
-              <p className="py-8 text-center text-sm text-slate-500">
-                No requirements match this filter.
-              </p>
-            ) : null}
+                <option value="LOW">Low priority</option>
+                <option value="MEDIUM">Medium priority</option>
+                <option value="HIGH">High priority</option>
+                <option value="CRITICAL">Critical priority</option>
+              </select>
+            </label>
+            <label className="ndx-field">
+              Due date
+              <input
+                type="date"
+                disabled={!canPlan || update.isPending}
+                aria-label={`Due date for ${item.obligation.title}`}
+                value={item.dueAt ? item.dueAt.slice(0, 10) : ''}
+                onChange={(event) =>
+                  update.mutate({
+                    id: item.id,
+                    dueAt: event.target.value,
+                  })
+                }
+                className="ndx-control"
+              />
+            </label>
+            <label className="ndx-field">
+              Owner
+              <select
+                aria-label={`Owner for ${item.obligation.title}`}
+                value={item.owner?.id ?? ''}
+                onChange={(event) =>
+                  event.target.value &&
+                  update.mutate({
+                    id: item.id,
+                    ownerId: event.target.value,
+                  })
+                }
+                disabled={
+                  !canPlan || update.isPending || !members.length
+                }
+                className="ndx-control"
+              >
+                <option value="">Unassigned</option>
+                {item.owner && !members.some(member => member.id === item.owner?.id) &&
+                  <option value={item.owner.id}>{item.owner.email}</option>}
+                {members.map((member) => (
+                  <option key={member.id} value={member.id}>
+                    {member.email}
+                  </option>
+                ))}
+              </select>
+            </label>
           </div>
         </section>
-      </div>
-    </AppShell>
+      )}
+      {evidenceQuery.isError ? (
+        <p role="alert" className="text-sm text-rose-700">
+          Could not load linked evidence.{' '}
+          <button
+            type="button"
+            className="underline"
+            onClick={() => void evidenceQuery.refetch()}
+          >
+            Retry
+          </button>
+        </p>
+      ) : !evidenceQuery.data ? (
+        <p role="status" className="text-sm text-slate-600">
+          Loading linked evidence…
+        </p>
+      ) : (
+        applicable && (
+          <>
+            <RequirementEvidence
+              project={project}
+              requirement={item}
+              links={evidence}
+              canReview={canReview}
+              refresh={refresh}
+            />
+            {(canRequest || canDecide) && (
+              <section className="ndx-detail-section">
+                <h3 className="font-semibold text-slate-900">
+                  Requirement review
+                </h3>
+                <div className="flex flex-wrap items-center gap-2">
+                  {canRequest && (
+                    <Button
+                      disabled={update.isPending || !support.ready}
+                      onClick={() =>
+                        update.mutate({
+                          id: item.id,
+                          status: 'UNDER_REVIEW',
+                          approvalState: 'READY_FOR_REVIEW',
+                        })
+                      }
+                    >
+                      Request requirement review
+                    </Button>
+                  )}
+                  {canDecide && (
+                    <>
+                      <Button
+                        disabled={update.isPending || !support.approvedCount}
+                        onClick={() =>
+                          update.mutate({
+                            id: item.id,
+                            status: 'COMPLETE',
+                            approvalState: 'APPROVED',
+                          })
+                        }
+                      >
+                        Approve requirement
+                      </Button>
+                      <Button
+                        variant="outline"
+                        disabled={update.isPending}
+                        onClick={() =>
+                          update.mutate({
+                            id: item.id,
+                            status: 'IN_PROGRESS',
+                            approvalState: 'CHANGES_REQUESTED',
+                          })
+                        }
+                      >
+                        Request changes
+                      </Button>
+                    </>
+                  )}
+                </div>
+                {canRequest && !support.ready && (
+                  <p className="text-sm text-slate-600">
+                    Attach current supporting evidence to request review.
+                  </p>
+                )}
+                {canDecide && !support.approvedCount && (
+                  <p className="text-sm text-slate-600">
+                    Approve current supporting evidence before approving the
+                    requirement.
+                  </p>
+                )}
+              </section>
+            )}
+          </>
+        )
+      )}
+      {update.isError && (
+        <p role="alert" className="text-sm text-rose-700">
+          {isAxiosError<{ message?: string }>(update.error) &&
+          typeof update.error.response?.data?.message === 'string'
+            ? update.error.response.data.message
+            : 'Could not save this requirement. Try again.'}
+        </p>
+      )}
+      <section className="ndx-detail-section">
+        <div className="ndx-between">
+          <h3>Findings {findings.length > 0 && <span className="ndx-count">{findings.length}</span>}</h3>
+          {canEdit && applicable && <button className="ndx-row-action" type="button" onClick={() => addFinding(item.id)}>
+            <Plus size={15}/>Add finding
+          </button>}
+        </div>
+        {findings.map(finding => <WorkspaceLink key={finding.id} to={`/projects/${projectId}/findings?item=${finding.id}`} className="ndx-related">
+          <span>{finding.description}<small>{displayLabel(finding.severity)} · {displayLabel(finding.status)}</small></span>
+          <ChevronRight size={16}/>
+        </WorkspaceLink>)}
+        {!findings.length && <small>No findings linked.</small>}
+      </section>
+      <Discussion project={project} target={{ linkedEntityType: 'REQUIREMENT', linkedEntityId: item.id }}/>
+    </div>
   );
 }
 
 function nextTask(
-  item: { owner?: { id: string } | null; status: string },
-  evidence: unknown[],
+  item: ProjectObligation,
+  support: ReturnType<typeof supportingEvidence>,
+  canReview: boolean,
 ) {
-  if (!item.owner) return 'Assign an owner below, then add supporting proof.';
-  if (!evidence.length)
-    return 'Add the policy, test result, or record that shows this requirement is met.';
-  if (item.status !== 'SATISFIED')
-    return 'Review the evidence and update this requirement when the work is complete.';
-  return 'Check that the evidence remains current before sending this requirement for review.';
+  if (!item.owner && !support.ready) return 'Assign an owner below, then add supporting proof.';
+  if (item.approvalState === 'CHANGES_REQUESTED') return 'Review the feedback and update your evidence before resubmitting.';
+  if (!support.ready)
+    return 'Attach current evidence that shows how this requirement is met.';
+  if (item.approvalState === 'APPROVED' && !support.approvedCount) return 'Replace or review the evidence to restore coverage.';
+  if (item.approvalState === 'APPROVED')
+    return 'The requirement is approved. Check its inclusion in the package.';
+  if (item.approvalState === 'READY_FOR_REVIEW') {
+    if (!canReview)
+      return 'A reviewer can now check the evidence and record a decision.';
+    return support.approvedCount
+      ? 'Verify the requirement and record your decision.'
+      : 'Review the supporting evidence below.';
+  }
+  return 'Check the supporting evidence, then request requirement review.';
 }

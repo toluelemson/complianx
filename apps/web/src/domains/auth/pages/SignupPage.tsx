@@ -1,245 +1,105 @@
-// Auth domain route.
 import { useForm } from 'react-hook-form';
-import { useMutation } from '@tanstack/react-query';
-import { Link, Navigate, useSearchParams } from 'react-router-dom';
-import { getInvitation, signUp } from '@/domains/auth/api';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom';
 import { useAuth } from '@/app/providers/AuthContext';
-import { useEffect, useState } from 'react';
-import { SiteHeader } from '@/domains/marketing/components/SiteHeader';
 import { Button } from '@/shared/components/ui/button';
-import { Card, CardContent } from '@/shared/components/ui/card';
 import { Input } from '@/shared/components/ui/input';
+import { apiErrorMessage } from '@/shared/utilities/api-error';
+import { acceptInvitation, getInvitation, signUp } from '../api';
+import { AuthPage, BackToLogin, PasswordField } from '../components/AuthPage';
+import { authReturnPath, checkerResultId } from '../lib/return-path';
 
-interface SignupFormValues {
-  email: string;
-  password: string;
-  companyName?: string;
-  companyId?: string;
-  invitationToken?: string;
-  accountType?: 'personal' | 'organization';
-}
+const signupMode = import.meta.env.VITE_SIGNUP_MODE ?? 'invite_only';
 
 export default function SignupPage() {
-  const { token } = useAuth();
-  const signupMode = (import.meta.env.VITE_SIGNUP_MODE ?? 'invite_only') as
-    | 'open'
-    | 'invite_only'
-    | 'assisted';
-  const signupsPaused = signupMode !== 'open';
-  const [error, setError] = useState<string | undefined>();
-  const [successMessage, setSuccessMessage] = useState<string | undefined>();
-  const [showPassword, setShowPassword] = useState(false);
-  const { register, handleSubmit, watch, setValue } = useForm<SignupFormValues>(
-    {
-      defaultValues: {
-        email: '',
-        password: '',
-        companyName: '',
-        companyId: '',
-        invitationToken: '',
-      },
-    },
-  );
-  const [searchParams] = useSearchParams();
-  const [inviteInfo, setInviteInfo] = useState<{
-    email: string;
-    company: { name: string };
-  } | null>(null);
-  useEffect(() => {
-    const tokenParam = searchParams.get('invitation');
-    if (tokenParam) {
-      setValue('invitationToken', tokenParam);
-      getInvitation(tokenParam)
-        .then((data) => {
-          setInviteInfo({ email: data.email, company: data.company });
-          if (data.email) {
-            setValue('email', data.email);
-          }
-        })
-        .catch(() => {
-          setError('Invitation invalid or expired.');
-        });
-    }
-  }, [searchParams, setValue]);
-  const invitationToken = watch('invitationToken');
-  const isCompanyFlow = Boolean(invitationToken);
-
-  const mutation = useMutation({
-    mutationFn: (values: SignupFormValues) =>
-      signUp(values),
-    onSuccess: () => {
-      setSuccessMessage(
-        isCompanyFlow
-          ? 'Check your inbox to verify your email. Then sign in to see the work your team shared with you.'
-          : 'Check your inbox for a verification link before you can log in.',
-      );
-      setError(undefined);
-    },
-    onError: (err: any) => {
-      setError(
-        err?.response?.data?.message ?? 'Unable to create your account.',
-      );
-      setSuccessMessage(undefined);
-    },
+  const { token, login, user } = useAuth();
+  const [params] = useSearchParams();
+  const { state } = useLocation();
+  const invitation = params.get('invitation') || '';
+  const result = invitation ? undefined : checkerResultId(params);
+  const loginPath = invitation ? `/login?invitation=${encodeURIComponent(invitation)}` :
+    result ? `/login?result=${encodeURIComponent(result)}` : '/login';
+  const invite = useQuery({
+    queryKey: ['invitation', invitation],
+    enabled: Boolean(invitation),
+    queryFn: () => getInvitation(invitation),
+    retry: false,
+    refetchOnWindowFocus: false,
+    gcTime: 0,
   });
+  const accept = useMutation({
+    mutationFn: acceptInvitation,
+    onSuccess: data => login(data.user, data.token, invite.data?.companyId),
+  });
+  const signup = useMutation({ mutationFn: signUp });
+  const { register, handleSubmit } = useForm<{ email: string; password: string }>();
+  const company = invite.data?.company.name;
 
-  if (token) {
-    return <Navigate to="/dashboard" replace />;
-  }
-
-  if (signupsPaused && !isCompanyFlow) {
+  if (accept.isSuccess) return <Navigate to="/dashboard" replace />;
+  if (token && !invitation) return <Navigate to={authReturnPath(params)} state={state} replace />;
+  if (invitation && invite.isPending) return <AuthPage title="Invitation"><p role="status">Checking your invitation…</p></AuthPage>;
+  if (invite.isError) {
     return (
-      <>
-        <SiteHeader />
-        <div className="flex min-h-screen items-center justify-center bg-[radial-gradient(circle_at_top,_rgba(148,163,184,0.08),_transparent_26%),linear-gradient(180deg,_#f8fafc_0%,_#f1f5f9_100%)] px-4">
-          <Card className="w-full max-w-md rounded-[1.75rem] border-slate-200/90 bg-white/95 text-center shadow-[0_35px_100px_-40px_rgba(15,23,42,0.35)]">
-            <CardContent className="p-8">
-              <p className="text-sm uppercase tracking-[0.3em] text-slate-500">
-                Signups paused
-              </p>
-              <h1 className="mt-3 text-2xl font-bold tracking-[-0.02em] text-slate-900">
-                New accounts are closed for now
-              </h1>
-              <p className="mt-2 text-sm text-slate-600">
-                {signupMode === 'invite_only'
-                  ? 'Use your team invitation to create an account, or ask our team for help.'
-                  : 'Our team can help you get started with your first assessment.'}
-              </p>
-              <div className="mt-6 space-y-3">
-                <Button
-                  asChild
-                  className="w-full bg-primary text-primary-foreground hover:bg-[#e21236]"
-                >
-                  <Link to="/login">Go to login</Link>
-                </Button>
-                <Button asChild variant="outline" className="w-full">
-                  <Link to="/contact?source=assisted_onboarding">
-                    Request assisted setup
-                  </Link>
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-      </>
+      <AuthPage title="Invitation unavailable">
+        <p role="alert">{apiErrorMessage(invite.error, 'Ask your administrator for a new invitation.')}</p>
+        {token ? <Button asChild><Link to="/dashboard">Dashboard</Link></Button> : <BackToLogin />}
+      </AuthPage>
+    );
+  }
+  if (token && company) {
+    const matches = !invite.data?.email || invite.data.email.toLowerCase() === user?.email.toLowerCase();
+    return (
+      <AuthPage title={`Join ${company}`}>
+        <p>Invitation for <strong>{invite.data?.email}</strong></p>
+        {matches ? (
+          <Button disabled={accept.isPending} onClick={() => accept.mutate(invitation)}>
+            {accept.isPending ? 'Joining…' : 'Accept invitation'}
+          </Button>
+        ) : <p role="alert">Sign in with the invited email address to join this organization.</p>}
+        {accept.isError && <p role="alert">{apiErrorMessage(accept.error, 'Unable to join this organization.')}</p>}
+        <Link to="/dashboard" className="ndx-link text-center">Return to dashboard</Link>
+      </AuthPage>
+    );
+  }
+  if (!invitation && signupMode !== 'open') {
+    return (
+      <AuthPage title={signupMode === 'invite_only' ? 'Join with an invitation' : 'Request assisted setup'}>
+        <p>{signupMode === 'invite_only'
+          ? 'Use the invitation link from your organization or contact our team for help setting up a workspace.'
+          : 'Our team can help you set up a workspace and start your first assessment.'}</p>
+        <Button asChild><Link to="/contact?source=assisted_onboarding">Request assisted setup</Link></Button>
+        <p className="text-center">Already have an account? <Link to={loginPath} state={state} className="ndx-link">Sign in</Link></p>
+      </AuthPage>
+    );
+  }
+  if (signup.isSuccess) {
+    return (
+      <AuthPage title="Check your inbox">
+        <p>Verify your email address using the link we sent, then sign in{company ? ` to join ${company}` : ''}.</p>
+        <BackToLogin to={result ? loginPath : '/login'} />
+      </AuthPage>
     );
   }
 
   return (
-    <>
-      <SiteHeader />
-      <div className="flex min-h-screen items-center justify-center bg-[radial-gradient(circle_at_top,_rgba(148,163,184,0.08),_transparent_26%),linear-gradient(180deg,_#f8fafc_0%,_#f1f5f9_100%)] px-4">
-        <Card className="w-full max-w-md rounded-[1.75rem] border-slate-200/90 bg-white/95 shadow-[0_35px_100px_-40px_rgba(15,23,42,0.35)]">
-          <CardContent className="p-8">
-            <h1 className="text-2xl font-semibold tracking-[-0.02em] text-slate-900">
-              Create an account
-            </h1>
-            <p className="mt-2 text-sm text-slate-500">
-              Keep your AI system information, files, and approvals together.
-            </p>
-            <form
-              className="mt-8 space-y-5"
-              onSubmit={handleSubmit((values: SignupFormValues) => {
-                const payload: SignupFormValues = {
-                  ...values,
-                  accountType: isCompanyFlow ? 'organization' : 'personal',
-                };
-                // Company creation via signup is disabled; only invite-based org signup is allowed.
-                mutation.mutate(payload);
-              })}
-            >
-              <input type="hidden" {...register('invitationToken')} />
-              <label className="block text-sm font-medium text-slate-700">
-                Email
-                <Input
-                  type="email"
-                  {...register('email', { required: true })}
-                  className="mt-1"
-                />
-              </label>
-              <label className="block text-sm font-medium text-slate-700">
-                Password
-                <div className="relative mt-1">
-                  <Input
-                    type={showPassword ? 'text' : 'password'}
-                    {...register('password', { required: true, minLength: 8 })}
-                    className="pr-12"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    className="absolute inset-y-0 right-3 flex items-center justify-center rounded-full p-1 text-slate-400 transition hover:text-slate-900"
-                    aria-label={
-                      showPassword ? 'Hide password' : 'Show password'
-                    }
-                  >
-                    <span className="sr-only">
-                      {showPassword ? 'Hide password' : 'Show password'}
-                    </span>
-                    {showPassword ? (
-                      <svg viewBox="0 0 24 24" className="h-4 w-4">
-                        <path
-                          d="M12 5c-5 0-9.27 3-11 7 0.73 4 6 7 11 7s10.27-3 11-7c-0.73-4-6-7-11-7zm0 12c-2.76 0-5-2.24-5-5s2.24-5 5-5"
-                          stroke="currentColor"
-                          strokeWidth="1.5"
-                          fill="none"
-                        />
-                        <circle cx="12" cy="12" r="2.5" fill="currentColor" />
-                      </svg>
-                    ) : (
-                      <svg viewBox="0 0 24 24" className="h-4 w-4">
-                        <path
-                          d="M17.94 17.94A10.02 10.02 0 0 1 6.06 6.06m0 0A9.93 9.93 0 0 1 12 5c5 0 9.27 3 11 7-.42 1.92-1.36 3.7-2.67 5.2m-1.4 1.4A10.02 10.02 0 0 1 6.06 6.06M3 3l18 18"
-                          stroke="currentColor"
-                          strokeWidth="1.5"
-                          fill="none"
-                        />
-                      </svg>
-                    )}
-                  </button>
-                </div>
-              </label>
-              {error && <p className="text-sm text-rose-600">{error}</p>}
-              {successMessage && (
-                <p className="text-sm text-emerald-600">{successMessage}</p>
-              )}
-              {isCompanyFlow && inviteInfo && (
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-950">
-                  <p className="font-semibold">
-                    You’re joining {inviteInfo.company.name}
-                  </p>
-                  <p className="mt-1 text-emerald-900">
-                    Invitation for <strong>{inviteInfo.email || watch('email')}</strong>.
-                    Create your account, verify your email, then open My work to see the actions assigned to you.
-                  </p>
-                </div>
-              )}
-              {!isCompanyFlow && (
-                <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-600">
-                  Your personal account is ready right away. To join a company,
-                  accept an invitation after signing up.
-                </div>
-              )}
-              <Button
-                type="submit"
-                disabled={mutation.isPending}
-                className="w-full bg-primary text-primary-foreground hover:bg-[#e21236]"
-              >
-                {mutation.isPending ? 'Creating account...' : 'Sign Up'}
-              </Button>
-            </form>
-            <p className="mt-6 text-center text-sm text-slate-500">
-              Already have an account?{' '}
-              <Link
-                to="/login"
-                className="font-medium text-slate-700 transition-colors hover:text-slate-950"
-              >
-                Log in
-              </Link>
-            </p>
-          </CardContent>
-        </Card>
-      </div>
-    </>
+    <AuthPage title={company ? `Join ${company}` : 'Create an account'}>
+      <p>{company ? 'Create an account using the email address on your invitation.' : 'Start a personal workspace for your AI systems.'}</p>
+      <form className="ndx-stack" onSubmit={handleSubmit(values => signup.mutate({
+        ...values, invitationToken: invitation || undefined, accountType: invitation ? 'organization' : 'personal', publicResultId: result,
+      }))}>
+        <label className="ndx-field">
+          Email
+          <Input type="email" autoComplete="email" required defaultValue={invite.data?.email}
+            readOnly={Boolean(invite.data?.email)} {...register('email', { required: true })} />
+        </label>
+        <div className="ndx-field">
+          <PasswordField label="Password" newPassword field={register('password', { required: true, minLength: 8 })} />
+          <small>Use at least eight characters.</small>
+        </div>
+        {signup.isError && <p role="alert" className="ndx-notice">{apiErrorMessage(signup.error, 'Unable to create your account.')}</p>}
+        <Button type="submit" disabled={signup.isPending}>{signup.isPending ? 'Creating account…' : 'Create account'}</Button>
+      </form>
+      <p className="text-center">Already have an account? <Link to={loginPath} state={state} className="ndx-link">Sign in</Link></p>
+    </AuthPage>
   );
 }

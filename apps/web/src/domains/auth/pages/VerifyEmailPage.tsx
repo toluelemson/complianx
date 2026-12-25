@@ -1,64 +1,28 @@
-// Auth domain route.
-import { useEffect, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
-import api from '@/platform/api/client';
-import { SiteHeader } from '@/domains/marketing/components/SiteHeader';
-import { Panel } from '@/shared/components/ui/panel';
+import { useEffect, useRef } from 'react';
+import { useMutation } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router-dom';
+import { apiErrorMessage } from '@/shared/utilities/api-error';
+import { verifyEmail } from '../api';
+import { AuthPage, BackToLogin } from '../components/AuthPage';
+import { loginReturnPath } from '../lib/return-path';
 
 export default function VerifyEmailPage() {
-  const [searchParams] = useSearchParams();
-  const token = searchParams.get('token');
-  const [message, setMessage] = useState<string | undefined>();
-  const [status, setStatus] = useState<
-    'idle' | 'pending' | 'success' | 'error'
-  >('idle');
-
+  const [params] = useSearchParams();
+  const token = params.get('token');
+  const attempted = useRef<string | null>(null);
+  const { mutate, isSuccess, isError, error } = useMutation({ mutationFn: verifyEmail });
   useEffect(() => {
-    if (!token) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setStatus('error');
-      setMessage('Missing verification token.');
-      return;
-    }
-    setStatus('pending');
-    api
-      .post('/auth/verify-email', { token })
-      .then(() => {
-        setStatus('success');
-        setMessage('Email verified! You can now log in.');
-      })
-      .catch((err: { response?: { data?: { message?: string } } }) => {
-        setStatus('error');
-        setMessage(
-          err?.response?.data?.message ??
-            'Unable to verify your email right now.',
-        );
-      });
-  }, [token]);
+    if (!token || attempted.current === token) return;
+    attempted.current = token;
+    mutate(token);
+  }, [token, mutate]);
 
   return (
-    <>
-      <SiteHeader />
-      <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
-        <Panel className="w-full max-w-md p-8 text-center shadow-sm">
-          <h1 className="text-2xl font-semibold text-slate-900">
-            Email verification
-          </h1>
-          <p className="mt-4 text-sm text-slate-500">
-            {status === 'pending'
-              ? 'Validating your confirmation link...'
-              : message}
-          </p>
-          {status !== 'pending' && (
-            <Link
-              to="/login"
-              className="mt-6 inline-flex rounded-md border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:border-slate-400"
-            >
-              Return to login
-            </Link>
-          )}
-        </Panel>
-      </div>
-    </>
+    <AuthPage title="Email verification">
+      {!token ? <p role="alert">Use the verification link in your email.</p> :
+        isError ? <p role="alert">{apiErrorMessage(error, 'Unable to verify your email. Request another link when signing in.')}</p> :
+        <p role="status">{isSuccess ? 'Your email is verified. You can now sign in.' : 'Verifying your email…'}</p>}
+      {(!token || isError || isSuccess) && <BackToLogin to={loginReturnPath(params)} />}
+    </AuthPage>
   );
 }

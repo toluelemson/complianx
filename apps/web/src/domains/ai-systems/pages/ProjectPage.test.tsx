@@ -36,32 +36,8 @@ vi.mock('../components/WizardSidebar', () => ({
   ),
 }));
 
-vi.mock('@/domains/evidence/components/DocumentPreviewModal', () => ({
-  DocumentPreviewModal: () => null,
-}));
-
 vi.mock('@/domains/reports/components/TemplateLibraryModal', () => ({
   default: () => null,
-}));
-
-vi.mock('@/domains/workflows/components/ReviewApprovalPanel', () => ({
-  ReviewApprovalPanel: (props: {
-    onSendForReview: () => void;
-    sendForReviewDisabled?: boolean;
-    sendForReviewLabel?: string;
-    approverId?: string | null;
-  }) => (
-    <>
-      <output data-testid="selected-approver">{props.approverId ?? ''}</output>
-      <button
-        type="button"
-        onClick={props.onSendForReview}
-        disabled={props.sendForReviewDisabled}
-      >
-        {props.sendForReviewLabel ?? 'Send for review'}
-      </button>
-    </>
-  ),
 }));
 
 vi.mock('../api', async () => {
@@ -172,16 +148,18 @@ beforeEach(() => {
   mockedApi.getBillingUsage.mockResolvedValue({ docsGenerated: 0 } as never);
   mockedApi.getSectionAutosave.mockResolvedValue(null);
   mockedApi.createTemplate.mockResolvedValue({} as never);
-  mockedApi.saveProjectSection.mockImplementation(async (_projectId, payload) =>
-    ({
+  mockedApi.saveProjectSection.mockImplementation(async (_projectId, payload) => {
+    const section = {
       id: `${payload.name}-section`,
       name: payload.name,
       content: payload.content,
       updatedAt: '2026-09-24T12:00:00.000Z',
       comments: [],
       artifacts: [],
-    }) as never,
-  );
+    };
+    mockedApi.getProjectSections.mockResolvedValue([section] as never);
+    return section as never;
+  });
   mockedApi.runProjectWorkflowAction.mockResolvedValue({} as never);
 });
 
@@ -308,8 +286,11 @@ describe('ProjectPage integration', () => {
     const submitButton = await screen.findByRole('button', {
       name: 'Send for review',
     });
+    const reviewer = await screen.findByRole('combobox', { name: 'Reviewer' });
+    await screen.findByRole('option', { name: 'reviewer@example.com' });
+    fireEvent.change(reviewer, { target: { value: 'reviewer-1' } });
     await waitFor(() => expect(submitButton).toBeEnabled());
-    expect(screen.getByTestId('selected-approver')).toHaveTextContent('');
+    expect(screen.getByRole('combobox', { name: 'Approver' })).toHaveValue('');
     fireEvent.click(submitButton);
 
     await waitFor(() => {

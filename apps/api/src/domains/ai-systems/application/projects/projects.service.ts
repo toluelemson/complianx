@@ -175,6 +175,7 @@ function mapArtifact(artifact: {
   originalName: string;
   description?: string | null;
   source?: string | null;
+  validFrom?: Date | null;
   expiresAt?: Date | null;
   externalUrl?: string | null;
   provenanceNote?: string | null;
@@ -201,6 +202,7 @@ function mapArtifact(artifact: {
     originalName: artifact.originalName,
     description: artifact.description ?? undefined,
     source: artifact.source ?? undefined,
+    validFrom: toIso(artifact.validFrom),
     expiresAt: toIso(artifact.expiresAt),
     externalUrl: artifact.externalUrl ?? undefined,
     provenanceNote: artifact.provenanceNote ?? undefined,
@@ -534,6 +536,9 @@ export class ProjectsService {
     return projects.map((project: ProjectListItem) => ({
       id: project.id,
       name: project.name,
+      owner: project.owner,
+      reviewer: project.reviewer,
+      approver: project.approver,
       industry: project.industry,
       riskLevel: project.riskLevel,
       description: project.description,
@@ -565,6 +570,7 @@ export class ProjectsService {
       createdAt: project.createdAt.toISOString(),
       updatedAt: project.updatedAt.toISOString(),
       workflowStatus: project.workflowStatus,
+      workflowVersion: project.workflowVersion,
       workflowSummary: buildProjectWorkflowSummary(
         project,
         { id: userId, membershipRole: membership.role },
@@ -696,6 +702,7 @@ export class ProjectsService {
       { id: userId, membershipRole: access.membershipRole },
       changes.get(projectId),
       new Date(),
+      true,
     );
   }
 

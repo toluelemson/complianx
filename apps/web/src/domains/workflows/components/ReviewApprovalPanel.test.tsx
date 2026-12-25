@@ -33,11 +33,11 @@ describe('ReviewApprovalPanel', () => {
     expect(screen.getByText('System Overview')).toBeInTheDocument();
     expect(screen.getByText('Send for review')).toBeDisabled();
     expect(
-      screen.getByText('Add approver or review note (optional)'),
+      screen.getByText('Review note (optional)'),
     ).toBeInTheDocument();
     expect(screen.getByText('Before you ask for review')).toBeInTheDocument();
     expect(
-      screen.getByText(/Assign a reviewer in the owner panel/),
+      screen.getByText('Choose a reviewer.'),
     ).toBeInTheDocument();
   });
 

@@ -92,3 +92,8 @@ export const TRACKABLE_STEP_IDS = STEP_CONFIG.filter(
 ).map((step) => step.id);
 
 export const TRACKABLE_STEP_COUNT = TRACKABLE_STEP_IDS.length;
+import { displayLabel } from '@/shared/utilities/display';
+
+export function sectionTitle(name: string) {
+  return STEP_CONFIG.find(step => step.id === name)?.title ?? displayLabel(name);
+}

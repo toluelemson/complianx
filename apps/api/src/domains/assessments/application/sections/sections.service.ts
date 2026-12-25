@@ -119,6 +119,7 @@ function mapSection(section: {
     originalName: string;
     description?: string | null;
     source?: string | null;
+    validFrom?: Date | null;
     expiresAt?: Date | null;
     externalUrl?: string | null;
     provenanceNote?: string | null;
@@ -163,6 +164,7 @@ function mapSection(section: {
       originalName: artifact.originalName,
       description: artifact.description ?? undefined,
       source: artifact.source ?? undefined,
+      validFrom: toIso(artifact.validFrom),
       expiresAt: toIso(artifact.expiresAt),
       externalUrl: artifact.externalUrl ?? undefined,
       provenanceNote: artifact.provenanceNote ?? undefined,
@@ -220,6 +222,28 @@ export class SectionsService {
     dto: CreateSectionCommand,
   ): Promise<SectionWithMeta> {
     await this.projectsService.assertOwnership(projectId, userId, companyId);
+    if (dto.createIfMissing) {
+      // Uploads can start before documentation exists. Never overwrite content
+      // saved by another tab while the user was choosing a file.
+      return this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "Project" WHERE id = ${projectId} FOR UPDATE`;
+        const section = await tx.section.findFirst({
+          where: { projectId, name: dto.name },
+          include: sectionDetailInclude,
+        });
+        if (section) return mapSection(section);
+        const created = await tx.section.create({
+          data: {
+            projectId,
+            name: dto.name,
+            content: dto.content as Prisma.InputJsonValue,
+            lastEditorId: userId,
+          },
+          include: sectionDetailInclude,
+        });
+        return mapSection(created);
+      });
+    }
     const existing = await this.prisma.section.findFirst({
       where: { projectId, name: dto.name },
     });
@@ -256,7 +280,7 @@ export class SectionsService {
     return this.prisma.section
       .create({
         data: {
-          ...dto,
+          name: dto.name,
           content: dto.content as Prisma.InputJsonValue,
           projectId,
           lastEditorId: userId,

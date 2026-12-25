@@ -31,6 +31,18 @@ export class ReadinessReportController {
     );
   }
 
+  @Get('package/readiness')
+  getPackageReadiness(
+    @Param('aiSystemId') projectId: string,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.reports.getPackageReadiness(
+      projectId,
+      req.user.userId,
+      this.companyId(req),
+    );
+  }
+
   @Post('package')
   createPackage(
     @Param('aiSystemId') aiSystemId: string,

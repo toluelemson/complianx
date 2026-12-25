@@ -76,9 +76,10 @@ export function getPackageGapAction(
     normalizedGap.includes('obligation') ||
     normalizedGap.includes('requirement')
   ) {
+    const id = /^Obligation ([\w-]+) /.exec(gap)?.[1];
     return {
-      label: 'Open requirements',
-      to: `/projects/${projectId}/requirements`,
+      label: id ? 'Open requirement' : 'Open requirements',
+      to: `/projects/${projectId}/requirements` + (id ? '#requirement-' + id : ''),
     };
   }
   if (normalizedGap.includes('evidence')) {

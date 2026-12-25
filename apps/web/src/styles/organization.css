@@ -1,0 +1,15 @@
+.ndx-member-row { grid-template-columns: minmax(0, 1fr) minmax(145px, 185px) minmax(90px, auto); }
+.ndx-member-name { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.ndx-member-name .ndx-person { min-width: 0; max-width: 100%; }
+.ndx-member-name small { margin: 0; }
+.ndx-invitation, .ndx-settings .ndx-row { grid-template-columns: minmax(0, 1fr) auto; }
+.ndx-invitation > input { grid-column: 1/-1; }
+.ndx-settings .ndx-row { min-height: 60px; }
+.ndx-settings .ndx-row svg { color: var(--cx-text-secondary); }
+.ndx-narrow fieldset { min-width: 0; }
+@media (max-width: 700px) {
+  .ndx-row.ndx-member-row { grid-template-columns: minmax(0,1fr) auto; gap: 12px; }
+  .ndx-member-name { grid-column: 1/-1; }
+  .ndx-member-row .ndx-control { max-width: 180px; }
+  .ndx-invitation { grid-template-columns: minmax(0,1fr); justify-items: start; }
+}

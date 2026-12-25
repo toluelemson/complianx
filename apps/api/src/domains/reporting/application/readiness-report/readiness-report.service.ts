@@ -130,6 +130,278 @@ export class ReadinessReportService {
     });
   }
 
+  async getPackageReadiness(
+    projectId: string,
+    userId: string,
+    companyId: string,
+  ) {
+    await this.authorize(projectId, userId, companyId);
+    const { gaps, project, currentObligations } = await this.packageContext(
+      this.prisma,
+      projectId,
+      companyId,
+    );
+    const files = this.packageFiles(
+      projectId,
+      project.documents,
+      currentObligations,
+    );
+    for (const file of files) {
+      if (!this.storage.exists(file.bucket, file.name))
+        gaps.push(`Missing file: ${file.path}`);
+    }
+    return {
+      ready: !gaps.length,
+      gaps,
+      requirements: currentObligations.map((item) => ({
+        id: item.id,
+        title: item.obligation.catalogue.text,
+      })),
+    };
+  }
+
+  private async packageContext(
+    tx: Prisma.TransactionClient,
+    projectId: string,
+    companyId: string,
+  ) {
+    const project = await tx.project.findFirst({
+      where: { id: projectId, companyId },
+      include: {
+        company: { select: { id: true, name: true } },
+        documents: true,
+        systemAssets: true,
+        lifecycleEvents: {
+          include: {
+            createdBy: { select: { id: true, email: true } },
+          },
+          orderBy: { happenedAt: 'asc' },
+        },
+        complianceStakeholders: {
+          include: {
+            createdBy: { select: { id: true, email: true } },
+          },
+          orderBy: [{ role: 'asc' }, { name: 'asc' }],
+        },
+        documentationItems: {
+          include: {
+            systemAsset: { select: { id: true, name: true } },
+          },
+        },
+        statusEvents: { orderBy: { createdAt: 'asc' } },
+        auditEvents: {
+          where: { companyId, OR: materialAssessmentAuditFilter },
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          select: { createdAt: true },
+        },
+        assessments: {
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          include: {
+            packVersion: true,
+            requirementRows: true,
+            changeLog: { orderBy: { createdAt: 'asc' } },
+            classifications: {
+              orderBy: { createdAt: 'desc' },
+              take: 1,
+            },
+          },
+        },
+        obligations: {
+          include: {
+            obligation: { include: { catalogue: true } },
+            evidence: { include: { artifact: true, document: true } },
+            actions: true,
+            assetLinks: true,
+            technicalMeasures: true,
+            documentationItems: true,
+          },
+        },
+        findings: { include: { actions: true } },
+      },
+    });
+    if (!project) throw new NotFoundException('AI System not found');
+    const assessment = project.assessments[0];
+    const classification = assessment?.classifications[0];
+    const currentObligations = project.obligations.filter(
+      (item) =>
+        !item.classificationResultId ||
+        item.classificationResultId === classification?.id,
+    );
+    const gaps: string[] = [];
+    if (!assessment || assessment.status !== 'FINALIZED')
+      gaps.push('Assessment traceability has not been finalized');
+    gaps.push(
+      ...assessmentReassessmentReasons(
+        assessment,
+        project.auditEvents[0]?.createdAt,
+      ),
+    );
+    if (!classification || classification.reviewStatus === 'PENDING')
+      gaps.push('Classification requires human review');
+    else if (!classification.reviewerId || !classification.reviewedAt)
+      gaps.push('Classification has no recorded human reviewer');
+    if (project.workflowStatus !== 'APPROVED')
+      gaps.push('Project approval is outstanding');
+    else if (
+      !project.statusEvents.some(
+        (event) =>
+          event.status === 'APPROVED' &&
+          Boolean(event.actorId) &&
+          Boolean(event.signature?.trim()),
+      )
+    )
+      gaps.push('Project has no signed human approval');
+    if (
+      project.findings.some(
+        (finding) => !['RESOLVED', 'ACCEPTED_RISK'].includes(finding.status),
+      )
+    )
+      gaps.push('Unresolved findings');
+    const result = classification?.resultSnapshot;
+    const expectedObligations =
+      result && typeof result === 'object' && !Array.isArray(result)
+        ? result.obligations
+        : undefined;
+    if (
+      !Array.isArray(expectedObligations) ||
+      currentObligations.filter(
+        (item) => item.classificationResultId === classification?.id,
+      ).length < expectedObligations.length
+    )
+      gaps.push('Classification applicability has not been fully materialized');
+    if (
+      Array.isArray(classification?.missingInformation) &&
+      classification.missingInformation.length
+    )
+      gaps.push('Classification information is missing');
+    const currentDocuments = project.documents.filter(
+      (document) => document.lifecycleStatus === 'CURRENT',
+    );
+    const documentApprovalEvents = await tx.auditEvent.findMany({
+      where: {
+        projectId,
+        companyId,
+        entityType: 'Document',
+        entityId: { in: currentDocuments.map((item) => item.id) },
+        action: 'APPROVED',
+        actorId: { not: null },
+      },
+      select: { entityId: true },
+    });
+    const humanApprovedDocuments = new Set(
+      documentApprovalEvents.map((event) => event.entityId),
+    );
+    if (
+      !currentDocuments.length ||
+      currentDocuments.some(
+        (document) =>
+          document.approvalState !== 'APPROVED' ||
+          !humanApprovedDocuments.has(document.id),
+      )
+    )
+      gaps.push('Current documents require recorded human approval');
+    const now = new Date();
+    const obligationApprovalEvents = await tx.auditEvent.findMany({
+      where: {
+        projectId,
+        companyId,
+        entityType: 'AiSystemObligation',
+        entityId: { in: currentObligations.map((item) => item.id) },
+        action: 'UPDATED',
+      },
+      select: {
+        entityId: true,
+        actorId: true,
+        afterSnapshot: true,
+      },
+    });
+    const humanApprovedObligations = new Set(
+      obligationApprovalEvents
+        .filter((event) => {
+          const snapshot = event.afterSnapshot as Record<
+            string,
+            unknown
+          > | null;
+          return (
+            Boolean(event.actorId) && snapshot?.approvalState === 'APPROVED'
+          );
+        })
+        .map((event) => event.entityId),
+    );
+    for (const obligation of currentObligations) {
+      if (
+        obligation.approvalState !== 'APPROVED' ||
+        !['COMPLETE', 'NOT_APPLICABLE'].includes(obligation.status)
+      )
+        gaps.push(`Obligation ${obligation.id} is not approved and complete`);
+      else if (!humanApprovedObligations.has(obligation.id))
+        gaps.push(`Obligation ${obligation.id} has no recorded human approval`);
+      if (
+        obligation.status !== 'NOT_APPLICABLE' &&
+        !obligation.evidence.some((link) =>
+          hasVerifiedSupportingEvidence(link, projectId, now),
+        )
+      )
+        gaps.push(
+          `Obligation ${obligation.id} lacks valid supporting evidence`,
+        );
+      if (
+        obligation.actions.some(
+          (action) =>
+            !['DONE', 'COMPLETED', 'CANCELLED'].includes(action.status),
+        )
+      )
+        gaps.push(`Obligation ${obligation.id} has unfinished actions`);
+    }
+
+    return { project, assessment, classification, currentObligations, gaps };
+  }
+
+  private packageFiles(
+    projectId: string,
+    documents: { id: string; url: string }[],
+    obligations: Array<{
+      evidence: Array<{
+        artifact: {
+          id: string;
+          projectId: string;
+          storedName: string;
+          originalName: string;
+        } | null;
+      }>;
+    }>,
+  ) {
+    const files = documents.map((document) => ({
+      bucket: 'documents',
+      name: document.url,
+      path: `documents/${document.id}.pdf`,
+    }));
+    const captured = new Set<string>();
+    for (const obligation of obligations) {
+      for (const { artifact } of obligation.evidence) {
+        if (
+          !artifact ||
+          artifact.projectId !== projectId ||
+          captured.has(artifact.id)
+        )
+          continue;
+        captured.add(artifact.id);
+        files.push({
+          bucket: 'artifacts',
+          name: artifact.storedName,
+          path: `evidence/${artifact.id}-${basename(artifact.originalName)}`,
+        });
+      }
+    }
+    for (const { name } of files) {
+      if (basename(name) !== name)
+        throw new BadRequestException('Invalid stored file reference');
+    }
+    return files;
+  }
+
   async createPackage(projectId: string, userId: string, companyId: string) {
     await this.projects.assertAccess(projectId, userId, companyId, {
       allowOwner: true,
@@ -144,204 +416,13 @@ export class ReadinessReportService {
           async (tx) => {
             await tx.$queryRaw`SELECT id FROM "Project" WHERE id = ${projectId} AND "companyId" = ${companyId} FOR UPDATE`;
 
-            const project = await tx.project.findFirst({
-              where: { id: projectId, companyId },
-              include: {
-                company: { select: { id: true, name: true } },
-                documents: true,
-                systemAssets: true,
-                lifecycleEvents: {
-                  include: {
-                    createdBy: { select: { id: true, email: true } },
-                  },
-                  orderBy: { happenedAt: 'asc' },
-                },
-                complianceStakeholders: {
-                  include: {
-                    createdBy: { select: { id: true, email: true } },
-                  },
-                  orderBy: [{ role: 'asc' }, { name: 'asc' }],
-                },
-                documentationItems: {
-                  include: {
-                    systemAsset: { select: { id: true, name: true } },
-                  },
-                },
-                statusEvents: { orderBy: { createdAt: 'asc' } },
-                auditEvents: {
-                  where: { companyId, OR: materialAssessmentAuditFilter },
-                  orderBy: { createdAt: 'desc' },
-                  take: 1,
-                  select: { createdAt: true },
-                },
-                assessments: {
-                  orderBy: { createdAt: 'desc' },
-                  take: 1,
-                  include: {
-                    packVersion: true,
-                    requirementRows: true,
-                    changeLog: { orderBy: { createdAt: 'asc' } },
-                    classifications: {
-                      orderBy: { createdAt: 'desc' },
-                      take: 1,
-                    },
-                  },
-                },
-                obligations: {
-                  include: {
-                    obligation: { include: { catalogue: true } },
-                    evidence: { include: { artifact: true, document: true } },
-                    actions: true,
-                    assetLinks: true,
-                    technicalMeasures: true,
-                    documentationItems: true,
-                  },
-                },
-                findings: { include: { actions: true } },
-              },
-            });
-            if (!project) throw new NotFoundException('AI System not found');
-            const assessment = project.assessments[0];
-            const classification = assessment?.classifications[0];
-            const currentObligations = project.obligations.filter(
-              (item) =>
-                !item.classificationResultId ||
-                item.classificationResultId === classification?.id,
-            );
-            const gaps: string[] = [];
-            if (!assessment || assessment.status !== 'FINALIZED')
-              gaps.push('Assessment traceability has not been finalized');
-            gaps.push(
-              ...assessmentReassessmentReasons(
-                assessment,
-                project.auditEvents[0]?.createdAt,
-              ),
-            );
-            if (!classification || classification.reviewStatus === 'PENDING')
-              gaps.push('Classification requires human review');
-            else if (!classification.reviewerId || !classification.reviewedAt)
-              gaps.push('Classification has no recorded human reviewer');
-            if (project.workflowStatus !== 'APPROVED')
-              gaps.push('Project approval is outstanding');
-            else if (
-              !project.statusEvents.some(
-                (event) =>
-                  event.status === 'APPROVED' &&
-                  Boolean(event.actorId) &&
-                  Boolean(event.signature?.trim()),
-              )
-            )
-              gaps.push('Project has no signed human approval');
-            if (
-              project.findings.some(
-                (finding) =>
-                  !['RESOLVED', 'ACCEPTED_RISK'].includes(finding.status),
-              )
-            )
-              gaps.push('Unresolved findings');
-            const result = classification?.resultSnapshot;
-            const expectedObligations =
-              result && typeof result === 'object' && !Array.isArray(result)
-                ? result.obligations
-                : undefined;
-            if (
-              !Array.isArray(expectedObligations) ||
-              currentObligations.filter(
-                (item) => item.classificationResultId === classification?.id,
-              ).length < expectedObligations.length
-            )
-              gaps.push(
-                'Classification applicability has not been fully materialized',
-              );
-            if (
-              Array.isArray(classification?.missingInformation) &&
-              classification.missingInformation.length
-            )
-              gaps.push('Classification information is missing');
-            const currentDocuments = project.documents.filter(
-              (document) => document.lifecycleStatus === 'CURRENT',
-            );
-            const documentApprovalEvents = await tx.auditEvent.findMany({
-              where: {
-                projectId,
-                companyId,
-                entityType: 'Document',
-                entityId: { in: currentDocuments.map((item) => item.id) },
-                action: 'APPROVED',
-                actorId: { not: null },
-              },
-              select: { entityId: true },
-            });
-            const humanApprovedDocuments = new Set(
-              documentApprovalEvents.map((event) => event.entityId),
-            );
-            if (
-              !currentDocuments.length ||
-              currentDocuments.some(
-                (document) =>
-                  document.approvalState !== 'APPROVED' ||
-                  !humanApprovedDocuments.has(document.id),
-              )
-            )
-              gaps.push('Current documents require recorded human approval');
-            const now = new Date();
-            const obligationApprovalEvents = await tx.auditEvent.findMany({
-              where: {
-                projectId,
-                companyId,
-                entityType: 'AiSystemObligation',
-                entityId: { in: currentObligations.map((item) => item.id) },
-                action: 'UPDATED',
-              },
-              select: {
-                entityId: true,
-                actorId: true,
-                afterSnapshot: true,
-              },
-            });
-            const humanApprovedObligations = new Set(
-              obligationApprovalEvents
-                .filter((event) => {
-                  const snapshot = event.afterSnapshot as Record<
-                    string,
-                    unknown
-                  > | null;
-                  return (
-                    Boolean(event.actorId) &&
-                    snapshot?.approvalState === 'APPROVED'
-                  );
-                })
-                .map((event) => event.entityId),
-            );
-            for (const obligation of currentObligations) {
-              if (
-                obligation.approvalState !== 'APPROVED' ||
-                !['COMPLETE', 'NOT_APPLICABLE'].includes(obligation.status)
-              )
-                gaps.push(
-                  `Obligation ${obligation.id} is not approved and complete`,
-                );
-              else if (!humanApprovedObligations.has(obligation.id))
-                gaps.push(
-                  `Obligation ${obligation.id} has no recorded human approval`,
-                );
-              if (
-                obligation.status !== 'NOT_APPLICABLE' &&
-                !obligation.evidence.some((link) =>
-                  hasVerifiedSupportingEvidence(link, projectId, now),
-                )
-              )
-                gaps.push(
-                  `Obligation ${obligation.id} lacks valid supporting evidence`,
-                );
-              if (
-                obligation.actions.some(
-                  (action) =>
-                    !['DONE', 'COMPLETED', 'CANCELLED'].includes(action.status),
-                )
-              )
-                gaps.push(`Obligation ${obligation.id} has unfinished actions`);
-            }
+            const {
+              project,
+              assessment,
+              classification,
+              currentObligations,
+              gaps,
+            } = await this.packageContext(tx, projectId, companyId);
             const files: Array<{ path: string; sha256: string; size: number }> =
               [];
             const contents: Array<{ path: string; bytes: Buffer }> = [];
@@ -351,8 +432,6 @@ export class ReadinessReportService {
               fileName: string,
               path: string,
             ) => {
-              if (basename(fileName) !== fileName)
-                throw new BadRequestException('Invalid stored file reference');
               if (!this.storage.exists(bucket, fileName)) {
                 gaps.push(`Missing file: ${path}`);
                 return;
@@ -378,28 +457,13 @@ export class ReadinessReportService {
               });
               contents.push({ path, bytes });
             };
-            for (const document of project.documents)
-              await capture(
-                'documents',
-                document.url,
-                `documents/${document.id}.pdf`,
-              );
-            const captured = new Set<string>();
-            for (const obligation of currentObligations)
-              for (const link of obligation.evidence) {
-                if (
-                  link.artifact &&
-                  link.artifact.projectId === projectId &&
-                  !captured.has(link.artifact.id)
-                ) {
-                  captured.add(link.artifact.id);
-                  await capture(
-                    'artifacts',
-                    link.artifact.storedName,
-                    `evidence/${link.artifact.id}-${basename(link.artifact.originalName)}`,
-                  );
-                }
-              }
+            for (const file of this.packageFiles(
+              projectId,
+              project.documents,
+              currentObligations,
+            )) {
+              await capture(file.bucket, file.name, file.path);
+            }
             if (gaps.length) {
               throw new BadRequestException({
                 message: 'Compliance package generation is blocked',

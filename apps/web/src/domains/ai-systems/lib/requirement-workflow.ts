@@ -5,20 +5,45 @@ type Requirement = {
   status: string;
 };
 
+export function evidenceState(link: ObligationEvidenceLink, now = Date.now()) {
+  const { artifact, document } = link;
+  if (artifact) {
+    if (artifact.expiresAt && Date.parse(artifact.expiresAt) <= now)
+      return 'Expired';
+    if (artifact.validFrom && Date.parse(artifact.validFrom) > now)
+      return 'Not yet valid';
+    if (artifact.status === 'REJECTED') return 'Rejected';
+    if (
+      artifact.status === 'APPROVED' &&
+      artifact.reviewedById &&
+      artifact.reviewedAt
+    )
+      return 'Approved';
+    return 'Needs review';
+  }
+  if (document?.lifecycleStatus !== 'CURRENT') return 'Outdated';
+  return document.approvalState === 'APPROVED' ? 'Approved' : 'Draft';
+}
+
+export function supportingEvidence(evidence: ObligationEvidenceLink[]) {
+  const links = evidence.filter((link) => link.linkType !== 'REFERENCE');
+  const now = Date.now();
+  const states = links.map((link) => evidenceState(link, now));
+  const approvedCount = states.filter((state) => state === 'Approved').length;
+  const pending = states.includes('Needs review');
+  return { links, approvedCount, pending, ready: pending || approvedCount > 0 };
+}
+
 export function summarizeRequirementWorkflow(
   requirement: Requirement,
   evidence: ObligationEvidenceLink[],
 ) {
-  const relevant = evidence.filter((link) => link.linkType !== 'REFERENCE');
-  const rejected = relevant.find(
-    (link) => link.artifact?.status === 'REJECTED',
-  );
-  const pending = relevant.find((link) => link.artifact?.status === 'PENDING');
-  const approvedCount = relevant.filter(
-    (link) =>
-      link.artifact?.status === 'APPROVED' ||
-      link.document?.approvalState === 'APPROVED',
-  ).length;
+  const {
+    links: relevant,
+    approvedCount,
+    pending,
+    ready,
+  } = supportingEvidence(evidence);
 
   if (requirement.status === 'NOT_APPLICABLE') {
     return {
@@ -34,14 +59,16 @@ export function summarizeRequirementWorkflow(
       action: 'Add evidence',
     };
   }
-  if (rejected) {
+  if (!ready) {
     return {
       evidenceLabel: `${relevant.length} linked`,
-      reviewLabel: 'Changes requested',
+      reviewLabel: relevant.some((link) => link.artifact?.status === 'REJECTED')
+        ? 'Changes requested'
+        : 'Needs current evidence',
       action: 'Replace evidence',
     };
   }
-  if (pending) {
+  if (pending && !approvedCount) {
     return {
       evidenceLabel: `${relevant.length} linked`,
       reviewLabel: 'Needs review',

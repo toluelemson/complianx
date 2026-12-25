@@ -3,6 +3,7 @@ import '@testing-library/jest-dom/vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import BillingModal from './BillingModal';
+import { MemoryRouter } from 'react-router-dom';
 import api from '@/platform/api/client';
 
 const authState = vi.hoisted(() => ({ role: 'ADMIN' }));
@@ -32,7 +33,7 @@ function renderModal() {
   });
   return render(
     <QueryClientProvider client={client}>
-      <BillingModal isOpen onClose={() => {}} />
+      <MemoryRouter><BillingModal isOpen onClose={() => {}} /></MemoryRouter>
     </QueryClientProvider>,
   );
 }

@@ -1,4 +1,5 @@
 import type { StorybookConfig } from '@storybook/react-webpack5';
+import path from 'node:path';
 
 const config: StorybookConfig = {
   stories: [
@@ -15,6 +16,15 @@ const config: StorybookConfig = {
     reactDocgen: 'react-docgen-typescript',
   },
   webpackFinal: async (baseConfig) => {
+    baseConfig.resolve ??= {};
+    baseConfig.resolve.alias = {
+      ...baseConfig.resolve.alias,
+      '@': path.resolve(__dirname, '../src'),
+      '@complianx/contracts': path.resolve(
+        __dirname,
+        '../../../packages/contracts/src',
+      ),
+    };
     baseConfig.module?.rules?.push({
       test: /\.(ts|tsx)$/,
       exclude: /node_modules/,

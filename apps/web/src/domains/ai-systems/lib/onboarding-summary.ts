@@ -22,7 +22,9 @@ export function summarizeOnboarding(
   requirements: Array<{ approvalState: string }>,
 ) {
   const roles = classification.resultSnapshot?.operator_roles ?? [];
-  const category = classification.resultSnapshot?.prohibited
+  const category = classification.reviewStatus === 'OVERRIDDEN'
+    ? (CATEGORY_LABELS[classification.category.toLowerCase()] ?? humanize(classification.category))
+    : classification.resultSnapshot?.prohibited
     ? 'Potential prohibited practice'
     : classification.resultSnapshot?.high_risk
       ? 'High-risk'

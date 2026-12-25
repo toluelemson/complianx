@@ -8,8 +8,10 @@ if (!databaseUrl?.includes('_test')) {
   );
 }
 
-const frontendUrl = 'http://127.0.0.1:4173';
-const apiUrl = 'http://127.0.0.1:3334';
+const frontendPort = process.env.E2E_WEB_PORT || '4173';
+const apiPort = process.env.E2E_API_PORT || '3334';
+const frontendUrl = `http://127.0.0.1:${frontendPort}`;
+const apiUrl = `http://127.0.0.1:${apiPort}`;
 const reuseE2eServers = process.env.E2E_REUSE_SERVERS === 'true';
 
 export default defineConfig({
@@ -48,12 +50,15 @@ export default defineConfig({
       env: {
         ...process.env,
         DATABASE_URL: databaseUrl,
-        PORT: '3334',
+        PORT: apiPort,
+        API_BIND_HOST: '127.0.0.1',
         FRONTEND_URL: frontendUrl,
         CORS_ORIGINS: frontendUrl,
         MONETIZATION_ENABLED: 'false',
         FILE_SCANNER_PROVIDER: 'noop',
-        STORAGE_ROOT: '/tmp/neuraldocx-e2e-storage',
+        STORAGE_ROOT: process.env.E2E_STORAGE_ROOT || '/tmp/neuraldocx-e2e-storage',
+        LLM_API_KEY: '',
+        LLM_BASE_URL: '',
         SMTP_HOST: '',
         SMTP_PORT: '',
         SMTP_USER: '',
@@ -64,7 +69,7 @@ export default defineConfig({
       },
     },
     {
-      command: 'cd apps/web && ./node_modules/.bin/vite --host 127.0.0.1 --port 4173',
+      command: `cd apps/web && ./node_modules/.bin/vite --host 127.0.0.1 --port ${frontendPort}`,
       url: frontendUrl,
       reuseExistingServer: reuseE2eServers,
       timeout: 120_000,

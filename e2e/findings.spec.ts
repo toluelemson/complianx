@@ -10,6 +10,7 @@ test('Mia writes down a problem that needs fixing', async ({ page }) => {
   await page.goto('/projects/e2e-project/findings');
 
   const finding = 'E2E: document a human-oversight escalation path.';
+  await page.getByRole('button', { name: 'Add finding' }).click();
   await page
     .getByPlaceholder('Describe the problem and what needs fixing')
     .fill(finding);

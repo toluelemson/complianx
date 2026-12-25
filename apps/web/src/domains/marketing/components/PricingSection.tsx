@@ -112,9 +112,10 @@ const PRICING_PLANS: PricingPlan[] = [
   },
 ];
 
-export function PricingSection() {
+export function PricingSection({ standalone = false }: { standalone?: boolean }) {
+  const Heading = standalone ? 'h1' : 'h2';
   const sectionRef = useRef<HTMLElement | null>(null);
-  const [inView, setInView] = useState(false);
+  const [inView, setInView] = useState(() => typeof IntersectionObserver === 'undefined' || (typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches));
   const [openPlan, setOpenPlan] = useState<string | null>(null);
   const servicePlans = PRICING_PLANS.filter((plan) => !plan.comingSoon);
   const signupMode = import.meta.env.VITE_SIGNUP_MODE ?? 'invite_only';
@@ -123,6 +124,8 @@ export function PricingSection() {
   useEffect(() => {
     const node = sectionRef.current;
     if (!node) return;
+
+    if (typeof IntersectionObserver === 'undefined' || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
 
     const observer = new IntersectionObserver(
       ([entry]) => {
@@ -151,9 +154,9 @@ export function PricingSection() {
             inView ? 'animate-enter-up' : 'translate-y-6 opacity-0'
           }`}
         >
-          <h2 className="text-4xl font-semibold tracking-tight text-[#383838] sm:text-5xl">
+          <Heading className="text-4xl font-semibold tracking-tight text-[#383838] sm:text-5xl">
             A workspace for each stage of documentation
-          </h2>
+          </Heading>
           <p className="mx-auto mt-5 max-w-2xl text-base leading-8 text-[#5e5e5e]">
             One workspace. Clear documentation. Pro includes the full paid workspace.
           </p>
@@ -236,8 +239,10 @@ export function PricingSection() {
                                     packageInterest: 'enterprise',
                                     source: 'done_for_you',
                                   })
-                                : `/login?plan=${plan.name.toLowerCase()}`
-                              : plan.packageInterest === 'enterprise'
+                                : buildSubmitSystemHref({ packageInterest: plan.packageInterest, source: plan.source ?? 'pricing_professional' })
+                              : plan.name === 'Done-for-you'
+                                ? buildSubmitSystemHref({ packageInterest: 'enterprise', source: 'done_for_you' })
+                                : plan.packageInterest === 'enterprise'
                                 ? buildPlanSignupHref('enterprise')
                                 : plan.packageInterest
                                   ? buildPlanSignupHref('pro')
@@ -325,7 +330,7 @@ export function PricingSection() {
         })() : null}
 
         <div className="mx-auto mt-8 flex max-w-6xl flex-col gap-2 border-t border-[var(--cx-border)] pt-5 text-sm text-[var(--cx-text-secondary)] sm:flex-row sm:items-center sm:justify-between">
-          <span>Self-serve workspace coming soon.</span>
+          <span>{restrictedSignup ? 'Self-serve workspace coming soon.' : 'Start a workspace or ask about assisted support.'}</span>
           <Link
             to={buildSubmitSystemHref({
               packageInterest: 'not_sure',

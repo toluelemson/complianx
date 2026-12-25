@@ -28,8 +28,7 @@ const mockedApi = vi.mocked(aiSystemsApi);
 describe('Project messages', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockedApi.getProject.mockResolvedValue({ name: 'Test system' } as never);
-    mockedApi.getProjectSections.mockResolvedValue([
+    const sections = [
       {
         id: 'overview',
         name: 'system_overview',
@@ -42,7 +41,9 @@ describe('Project messages', () => {
         content: {},
         comments: [],
       },
-    ] as never);
+    ];
+    mockedApi.getProject.mockResolvedValue({ id: 'project-1', name: 'Test system', viewerRole: 'OWNER', sections } as never);
+    mockedApi.getProjectSections.mockResolvedValue(sections as never);
     mockedApi.addSectionComment.mockResolvedValue({} as never);
   });
 

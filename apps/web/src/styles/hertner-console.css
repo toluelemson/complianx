@@ -41,12 +41,6 @@
 .hz-console-empty-card:hover { background: var(--hz-color-surface-subtle); border-color: var(--hz-color-text-muted); }
 .hz-console-project-card:focus-visible, .hz-console-empty-card:focus-visible { outline: 2px solid var(--hz-color-brand); outline-offset: 2px; }
 
-/* Console recipes for existing utility-markup components. */
-.hz-shell { background: var(--ndx-color-surface-canvas); color: var(--ndx-color-text-primary); }
-.hz-top-header { box-shadow: var(--ndx-shadow-raised); border-bottom-color: var(--ndx-color-border-default); }
-.hz-main { max-width: var(--ndx-layout-container-max); padding: 25px var(--ndx-space-page-gutter) 64px; }
-.hz-page-title { min-height: 44px; margin-bottom: 20px; padding-bottom: 16px; }
-.hz-page-title h1 { color: var(--ndx-color-text-primary); font-size: 20px; line-height: 1.25; }
 .hz-dashboard { display: grid; gap: 20px; }
 .hz-dashboard__metric-card, .hz-dashboard__assigned, .hz-dashboard__table { border-radius: var(--ndx-radius-card) !important; box-shadow: var(--ndx-shadow-raised) !important; }
 .hz-dashboard__metric-card { padding: 20px !important; }
@@ -59,4 +53,4 @@
 button, input, select, textarea { transition: var(--ndx-transition-standard); }
 button:focus-visible, a:focus-visible { outline: 2px solid var(--ndx-color-text-primary); outline-offset: 2px; }
 @media (max-width: 1024px) { .hz-console-project-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 700px) { .hz-console-content { padding-inline: 0; } .hz-console-page-header { align-items: flex-start; flex-direction: column; } .hz-console-project-grid { grid-template-columns: 1fr; } .hz-main { padding: 20px 16px 48px; } }
+@media (max-width: 700px) { .hz-console-content { padding-inline: 0; } .hz-console-page-header { align-items: flex-start; flex-direction: column; } .hz-console-project-grid { grid-template-columns: 1fr; }  }

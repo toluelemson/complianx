@@ -136,6 +136,45 @@ describe('API security (e2e)', () => {
     ).resolves.toBeNull();
   });
 
+  it('keeps a checker result in signup and resend verification links without accepting arbitrary redirects', async () => {
+    const http = request(app.getHttpServer());
+    const email = `checker-owner-${Date.now()}@example.invalid`;
+    const publicResultId = 'public_0123456789abcdefabcd';
+    await http
+      .post('/api/auth/signup')
+      .send({
+        email,
+        password: 'local-e2e-password',
+        accountType: 'personal',
+        publicResultId: 'https://outside.example',
+      })
+      .expect(400);
+    await http
+      .post('/api/auth/signup')
+      .send({
+        email,
+        password: 'local-e2e-password',
+        accountType: 'personal',
+        publicResultId,
+      })
+      .expect(201);
+    expect(sendVerificationEmail).toHaveBeenCalledWith(
+      email,
+      expect.any(String),
+      publicResultId,
+    );
+    sendVerificationEmail.mockClear();
+    await http
+      .post('/api/auth/resend-verification')
+      .send({ email, publicResultId })
+      .expect(201);
+    expect(sendVerificationEmail).toHaveBeenCalledWith(
+      email,
+      expect.any(String),
+      publicResultId,
+    );
+  });
+
   it('registers a new organization owner and opens their AI system workflow', async () => {
     const http = request(app.getHttpServer());
     const email = `recruitment-owner-${Date.now()}@example.invalid`;
@@ -151,7 +190,10 @@ describe('API security (e2e)', () => {
       .expect(201);
     const companyId = signup.body.user.companyId;
     expect(companyId).toEqual(expect.any(String));
-    expect(sendVerificationEmail).toHaveBeenCalledWith(email, expect.any(String));
+    expect(sendVerificationEmail).toHaveBeenCalledWith(
+      email,
+      expect.any(String),
+    );
     const user = await app.get(PrismaService).user.findUniqueOrThrow({
       where: { email },
       select: { emailVerificationToken: true },
@@ -786,10 +828,21 @@ describe('API security (e2e)', () => {
       .get('/api/projects')
       .set(ownerHeaders)
       .expect(200);
+    const { actions, owner, intendedUse, ...compactSummary } = current.body;
+    expect(actions).toEqual([]);
+    expect(owner).toEqual(
+      expect.objectContaining({
+        id: expect.any(String),
+        email: expect.any(String),
+      }),
+    );
+    expect(intendedUse).toBe(
+      'Help recruiters rank applications for human review',
+    );
     expect(
       list.body.find(({ id }: { id: string }) => id === project.body.id)
         ?.workflowSummary,
-    ).toEqual(current.body);
+    ).toEqual(compactSummary);
     await request(app.getHttpServer())
       .patch(`/api/projects/${project.body.id}`)
       .set(ownerHeaders)

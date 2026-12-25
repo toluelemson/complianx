@@ -17,6 +17,10 @@ const linkedEvidenceInclude =
         status: true,
         version: true,
         expiresAt: true,
+        validFrom: true,
+        reviewedAt: true,
+        reviewedById: true,
+        reviewComment: true,
       },
     },
     document: {
@@ -48,26 +52,7 @@ export class ObligationEvidenceService {
     return this.prisma.obligationEvidence.findMany({
       where: { aiSystemObligationId: obligationId },
       include: {
-        artifact: {
-          select: {
-            id: true,
-            originalName: true,
-            citationKey: true,
-            status: true,
-            version: true,
-            expiresAt: true,
-          },
-        },
-        document: {
-          select: {
-            id: true,
-            type: true,
-            url: true,
-            approvalState: true,
-            lifecycleStatus: true,
-            createdAt: true,
-          },
-        },
+        ...linkedEvidenceInclude,
         linkedBy: { select: { id: true, email: true } },
       },
       orderBy: { createdAt: 'desc' },
@@ -86,7 +71,7 @@ export class ObligationEvidenceService {
       notes?: string;
     },
   ) {
-    await this.authorize(projectId, obligationId, userId, companyId);
+    await this.authorize(projectId, obligationId, userId, companyId, true);
     if ((input.artifactId ? 1 : 0) + (input.documentId ? 1 : 0) !== 1) {
       throw new BadRequestException(
         'Provide exactly one artifactId or documentId',
@@ -188,7 +173,7 @@ export class ObligationEvidenceService {
     userId: string,
     companyId: string,
   ) {
-    await this.authorize(projectId, obligationId, userId, companyId);
+    await this.authorize(projectId, obligationId, userId, companyId, true);
     return this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "Project" WHERE id = ${projectId} FOR UPDATE`;
       const link = await tx.obligationEvidence.findFirst({
@@ -219,17 +204,30 @@ export class ObligationEvidenceService {
     obligationId: string,
     userId: string,
     companyId: string,
+    write = false,
   ) {
     await this.projects.assertAccess(projectId, userId, companyId, {
       allowOwner: true,
       allowReviewer: true,
       allowApprover: true,
-      allowCompanyMember: true,
+      allowCompanyMember: !write,
+      allowAdministrator: write,
     });
     const obligation = await this.prisma.aiSystemObligation.findFirst({
       where: { id: obligationId, projectId },
     });
     if (!obligation) throw new NotFoundException('Obligation not found');
+    if (write && obligation.classificationResultId) {
+      const current = await this.prisma.classificationResult.findFirst({
+        where: { assessment: { projectId } },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        select: { id: true },
+      });
+      if (current?.id !== obligation.classificationResultId)
+        throw new BadRequestException(
+          'This requirement belongs to a previous assessment.',
+        );
+    }
     return obligation;
   }
 }

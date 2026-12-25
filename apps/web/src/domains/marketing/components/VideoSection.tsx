@@ -9,7 +9,7 @@ export function VideoSection({ onOpenTrial, videoSrc }: VideoSectionProps) {
   const isGif = videoSrc?.toLowerCase().endsWith('.gif');
 
   return (
-    <section id="solutions" className="hidden w-full border-y border-[#e8e8e8] bg-[#fafafa] py-14 md:block">
+    <section id="solutions" className="w-full border-y border-[#e8e8e8] bg-[#fafafa] py-10 md:py-14">
       <div className="px-6 lg:px-10">
         <div className="mx-auto flex w-full max-w-6xl flex-col gap-8 lg:flex-row lg:items-center lg:gap-12">
           <div className="max-w-sm shrink-0 lg:w-[31%]">
@@ -45,6 +45,7 @@ export function VideoSection({ onOpenTrial, videoSrc }: VideoSectionProps) {
                     loop
                     muted
                     playsInline
+                    aria-label="Neuraldocx workspace walkthrough"
                     preload="auto"
                   >
                     <source src={videoSrc} />

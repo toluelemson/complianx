@@ -16,6 +16,7 @@ const VerifyEmailPage = lazy(
   () => import('@/domains/auth/pages/VerifyEmailPage'),
 );
 const ContactPage = lazy(() => import('@/domains/marketing/pages/ContactPage'));
+const PricingPage = lazy(() => import('@/domains/marketing/pages/PricingPage'));
 const SubmitSystemPage = lazy(
   () => import('@/domains/ai-systems/pages/SubmitSystemPage'),
 );
@@ -56,17 +57,11 @@ const ProjectMessagesPage = lazy(
 const ProjectProfilePage = lazy(
   () => import('@/domains/ai-systems/pages/ProjectProfilePage'),
 );
-const ProjectRequirementsPage = lazy(
-  () => import('@/domains/ai-systems/pages/ProjectRequirementsPage'),
-);
-const ProjectEvidencePage = lazy(
-  () => import('@/domains/ai-systems/pages/ProjectEvidencePage'),
+const ProjectCompliancePage = lazy(
+  () => import('@/domains/ai-systems/pages/ProjectCompliancePage'),
 );
 const ProjectReviewPage = lazy(
   () => import('@/domains/ai-systems/pages/ProjectReviewPage'),
-);
-const ProjectFindingsPage = lazy(
-  () => import('@/domains/ai-systems/pages/ProjectFindingsPage'),
 );
 const ProjectQuestionnairePage = lazy(
   () => import('@/domains/ai-systems/pages/ProjectQuestionnairePage'),
@@ -99,7 +94,7 @@ const ProfilePage = lazy(() => import('@/domains/auth/pages/ProfilePage'));
 
 function App() {
   return (
-    <Suspense fallback={<div className="min-h-screen bg-[#0a0c10]" />}>
+    <Suspense fallback={<div className="grid min-h-screen place-items-center text-muted-foreground" role="status">Loading…</div>}>
       <Routes>
         <Route path="/" element={<LandingPage />} />
         <Route path="/login" element={<LoginPage />} />
@@ -108,6 +103,7 @@ function App() {
         <Route path="/reset-password" element={<ResetPasswordPage />} />
         <Route path="/verify-email" element={<VerifyEmailPage />} />
         <Route path="/contact" element={<ContactPage />} />
+        <Route path="/pricing" element={<PricingPage />} />
         <Route path="/submit-system" element={<SubmitSystemPage />} />
         <Route
           path="/demo/loan-approval-ai"
@@ -205,7 +201,7 @@ function App() {
           path="/projects/:projectId/requirements"
           element={
             <ProtectedRoute>
-              <ProjectRequirementsPage />
+              <ProjectCompliancePage />
             </ProtectedRoute>
           }
         />
@@ -213,7 +209,7 @@ function App() {
           path="/projects/:projectId/evidence"
           element={
             <ProtectedRoute>
-              <ProjectEvidencePage />
+              <ProjectCompliancePage />
             </ProtectedRoute>
           }
         />
@@ -229,7 +225,7 @@ function App() {
           path="/projects/:projectId/findings"
           element={
             <ProtectedRoute>
-              <ProjectFindingsPage />
+              <ProjectCompliancePage />
             </ProtectedRoute>
           }
         />

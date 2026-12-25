@@ -1,19 +1,45 @@
 import api from '@/platform/api/client';
+import type { User } from '@/app/providers/AuthContext';
 
-export function getInvitation(token: string) {
-  return api.get(`/invitations/${token}`).then((response) => response.data);
+interface Invitation {
+  email: string;
+  companyId: string;
+  company: { name: string };
 }
 
-export function signUp(payload: object) {
+interface Session {
+  token: string;
+  user: User;
+}
+
+export function getInvitation(token: string) {
+  return api.get<Invitation>(`/invitations/${encodeURIComponent(token)}`).then((response) => response.data);
+}
+
+export function acceptInvitation(token: string) {
+  return api.post<Session>('/auth/accept-invitation', { token }).then((response) => response.data);
+}
+
+export function signUp(payload: {
+  email: string;
+  password: string;
+  accountType: 'personal' | 'organization';
+  invitationToken?: string;
+  publicResultId?: string;
+}) {
   return api.post('/auth/signup', payload).then((response) => response.data);
 }
 
 export function logIn(payload: { email: string; password: string }) {
-  return api.post('/auth/login', payload).then((response) => response.data);
+  return api.post<Session>('/auth/login', payload).then((response) => response.data);
 }
 
-export function resendVerification(email: string) {
-  return api.post('/auth/resend-verification', { email });
+export function verifyEmail(token: string) {
+  return api.post('/auth/verify-email', { token });
+}
+
+export function resendVerification(payload: { email: string; publicResultId?: string }) {
+  return api.post('/auth/resend-verification', payload);
 }
 
 export function requestPasswordReset(payload: { email: string }) {
@@ -25,7 +51,7 @@ export function resetPassword(token: string, password: string) {
 }
 
 export function getCurrentUser() {
-  return api.get('/users/me').then((response) => response.data);
+  return api.get<User & { preferredLocale?: string }>('/users/me').then((response) => response.data);
 }
 
 export function updateCurrentUser(payload: object) {

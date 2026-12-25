@@ -100,6 +100,7 @@ export class AssessmentsController {
 
   @Get(':assessmentId')
   get(
+    @Param('aiSystemId') aiSystemId: string,
     @Param('assessmentId') assessmentId: string,
     @Req() req: AuthenticatedRequest,
   ) {
@@ -107,11 +108,13 @@ export class AssessmentsController {
       assessmentId,
       req.user.userId,
       this.companyId(req),
+      aiSystemId,
     );
   }
 
   @Put(':assessmentId/answers')
   updateAnswers(
+    @Param('aiSystemId') aiSystemId: string,
     @Param('assessmentId') assessmentId: string,
     @Body() dto: UpdateAssessmentAnswersDto,
     @Req() req: AuthenticatedRequest,
@@ -121,11 +124,13 @@ export class AssessmentsController {
       req.user.userId,
       this.companyId(req),
       dto.answers,
+      aiSystemId,
     );
   }
 
   @Put(':assessmentId/scoring')
   updateScoring(
+    @Param('aiSystemId') aiSystemId: string,
     @Param('assessmentId') assessmentId: string,
     @Body() dto: UpdateAssessmentScoringDto,
     @Req() req: AuthenticatedRequest,
@@ -135,11 +140,13 @@ export class AssessmentsController {
       req.user.userId,
       this.companyId(req),
       dto,
+      aiSystemId,
     );
   }
 
   @Get(':assessmentId/answers')
   listAnswers(
+    @Param('aiSystemId') aiSystemId: string,
     @Param('assessmentId') assessmentId: string,
     @Req() req: AuthenticatedRequest,
   ) {
@@ -147,11 +154,13 @@ export class AssessmentsController {
       assessmentId,
       req.user.userId,
       this.companyId(req),
+      aiSystemId,
     );
   }
 
   @Post(':assessmentId/classify')
   classify(
+    @Param('aiSystemId') aiSystemId: string,
     @Param('assessmentId') assessmentId: string,
     @Req() req: AuthenticatedRequest,
   ) {
@@ -159,6 +168,7 @@ export class AssessmentsController {
       assessmentId,
       req.user.userId,
       this.companyId(req),
+      aiSystemId,
     );
   }
 }

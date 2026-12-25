@@ -67,19 +67,19 @@ describe('Document library', () => {
       name: 'AI system: CarePath Triage',
     });
     expect(projectLinks).toHaveLength(2);
-    expect(screen.getByText(/Version 2.*Ready/)).toBeInTheDocument();
+    expect(screen.getByText(/Version 2/)).toBeInTheDocument();
     expect(projectLinks[0]).toHaveAttribute('href', '/projects/project-1');
     expect(screen.getAllByRole('link', { name: 'Open document' })[0])
-      .toHaveAttribute('href', '/projects/project-1/compliance-package');
+      .toHaveAttribute('href', '/projects/project-1/compliance-package?doc=draft-document');
   });
 
   it('filters documents by simple status and search words', async () => {
     renderPage();
 
     await screen.findAllByRole('link', { name: 'AI system: CarePath Triage' });
-    fireEvent.click(screen.getByRole('button', { name: /draft/i }));
-    expect(screen.getByText(/Version 3.*Draft/)).toBeInTheDocument();
-    expect(screen.queryByText(/Version 2.*Ready/)).not.toBeInTheDocument();
+    fireEvent.change(screen.getByRole('combobox', { name: 'Document status' }), { target: { value: 'DRAFT' } });
+    expect(screen.getByText(/Version 3/)).toBeInTheDocument();
+    expect(screen.queryByText(/Version 2/)).not.toBeInTheDocument();
 
     fireEvent.change(screen.getByRole('searchbox', { name: 'Find a document' }), {
       target: { value: 'no match' },

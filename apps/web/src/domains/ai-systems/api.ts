@@ -1,7 +1,8 @@
 import api from '@/platform/api/client';
-import type { NewProjectFormValues } from './components/NewProjectModal';
+import type { NewProjectFormValues } from './components/SystemProfileForm';
 import type {
   ArtifactStatus,
+  AssessmentChanges,
   AuditEvent,
   AutosaveRecord,
   BillingPlan,
@@ -14,6 +15,8 @@ import type {
   ProjectListItem,
   ProjectWorkflowSummary,
   ReminderItem,
+  RequirementAnswer,
+  RequirementChange,
   ReviewerItem,
   SectionArtifactItem,
   SectionWithMeta,
@@ -44,11 +47,15 @@ export async function getProjectWorkflowSummary(projectId: string) {
 export async function getOrganizationProfile() {
   const { data } = await api.get<{
     company: {
+      name?: string | null;
       legalName?: string | null;
       website?: string | null;
       industry?: string | null;
       address?: string | null;
       contactEmail?: string | null;
+      aiActRole?: string | null;
+      registrationNumber?: string | null;
+      country?: string | null;
     };
   }>('/company');
   return data.company;
@@ -83,11 +90,18 @@ export async function classifyProjectIntake(projectId: string) {
   return data;
 }
 
+type AssessmentPack = {
+  version: string;
+  questionPack: import('@/domains/regulatory-frameworks/types').EuAiActQuestionPack;
+  legalRegistry?: { references?: import('@/domains/regulatory-frameworks/types').PublicResultResponse['legalReferences'] };
+};
+
 export async function createProjectAssessment(projectId: string) {
-  const { data } = await api.post<{ id: string }>(
-    `/ai-systems/${projectId}/assessments`,
-    {},
-  );
+  const { data } = await api.post<{
+    id: string;
+    answers?: Record<string, unknown>;
+    packVersion?: AssessmentPack;
+  }>(`/ai-systems/${projectId}/assessments`, {});
   return data;
 }
 
@@ -169,7 +183,7 @@ export async function classifyAssessment(
   projectId: string,
   assessmentId: string,
 ) {
-  const { data } = await api.post(
+  const { data } = await api.post<PreliminaryClassification>(
     `/ai-systems/${projectId}/assessments/${assessmentId}/classify`,
   );
   return data;
@@ -180,7 +194,17 @@ export type PreliminaryClassification = {
   assessmentId: string;
   category: string;
   reviewStatus: string;
-  assessment?: { status: 'DRAFT' | 'CLASSIFIED' | 'FINALIZED' | 'ARCHIVED' };
+  inputFacts?: Record<string, unknown> | null;
+  humanOverride?: { category: string; reason?: string } | null;
+  reviewedAt?: string | null;
+  reviewerId?: string | null;
+  assessment?: {
+    status: 'DRAFT' | 'CLASSIFIED' | 'FINALIZED' | 'ARCHIVED';
+    answers?: Record<string, unknown>;
+    packVersion?: AssessmentPack;
+  };
+  draft?: { id: string; answers: Record<string, unknown>; packVersion?: AssessmentPack } | null;
+  evaluatedAt?: string;
   regulatoryContentVersion?: string;
   ruleSetVersion?: string;
   resultSnapshot?: {
@@ -190,15 +214,18 @@ export type PreliminaryClassification = {
     operator_roles?: string[];
     summary_sentence?: string;
     missing_information?: string[];
+    legal_references?: string[];
+    reasoning_trace?: Array<{ step: number; code: string; summary: string }>;
     human_review_required?: boolean;
+    requirementChanges?: AssessmentChanges;
   };
 };
 
 export async function getPreliminaryClassification(projectId: string) {
-  const { data } = await api.get(
+  const { data } = await api.get<PreliminaryClassification | null>(
     `/ai-systems/${projectId}/assessments/preliminary`,
   );
-  return data as PreliminaryClassification | null;
+  return data;
 }
 
 export async function listAssessmentAnswers(
@@ -258,6 +285,15 @@ export async function listProjectObligations(projectId: string) {
         | 'APPROVED'
         | 'CHANGES_REQUESTED';
       applicabilityReason?: string | null;
+      classificationResultId?: string | null;
+      answers?: RequirementAnswer[];
+      change?: RequirementChange;
+      evidence?: Array<{
+        id: string;
+        linkType: ObligationEvidenceLink['linkType'];
+        artifactId: string | null;
+        documentId: string | null;
+      }>;
       owner?: { id: string; email: string } | null;
       dueAt?: string | null;
       obligation: {
@@ -290,6 +326,10 @@ export async function listProjectObligations(projectId: string) {
   }));
 }
 
+export type ProjectObligation = Awaited<
+  ReturnType<typeof listProjectObligations>
+>[number];
+
 export async function listProjectFindings(projectId: string) {
   const { data } = await api.get<
     Array<{
@@ -314,6 +354,8 @@ export async function listProjectFindings(projectId: string) {
   >(`/ai-systems/${projectId}/findings`);
   return data;
 }
+
+export type ProjectFinding = Awaited<ReturnType<typeof listProjectFindings>>[number];
 
 export async function getObligationTraceability(
   projectId: string,
@@ -686,7 +728,7 @@ export async function createProjectFinding(
     ownerId?: string;
   },
 ) {
-  const { data } = await api.post(`/ai-systems/${projectId}/findings`, payload);
+  const { data } = await api.post<{ id: string }>(`/ai-systems/${projectId}/findings`, payload);
   return data;
 }
 
@@ -694,7 +736,9 @@ export async function updateProjectFinding(
   projectId: string,
   findingId: string,
   payload: {
+    obligationId?: string;
     status?: string;
+    ownerId?: string;
     resolutionSummary?: string;
     reviewerDecision?: string;
   },
@@ -710,6 +754,7 @@ export async function updateProjectObligation(
   projectId: string,
   obligationId: string,
   payload: {
+    expectedClassificationId?: string;
     status?: string;
     priority?: string;
     approvalState?: string;
@@ -735,6 +780,10 @@ export type ObligationEvidenceLink = {
     status: ArtifactStatus;
     version: number;
     expiresAt?: string | null;
+    validFrom?: string | null;
+    reviewedById?: string | null;
+    reviewedAt?: string | null;
+    reviewComment?: string | null;
   } | null;
   document?: {
     id: string;
@@ -842,6 +891,7 @@ export async function saveProjectSection(
   payload: {
     name: string;
     content: FormValues;
+    createIfMissing?: boolean;
   },
 ) {
   const { data } = await api.post<SectionWithMeta>(
@@ -895,6 +945,17 @@ export type CompliancePackageRecord = {
   archiveHash?: string | null;
   createdAt: string;
 };
+
+export async function getPackageReadiness(projectId: string) {
+  const { data } = await api.get<{
+    ready: boolean;
+    gaps: string[];
+    requirements: Array<{ id: string; title: string }>;
+  }>(
+    `/ai-systems/${projectId}/reports/package/readiness`,
+  );
+  return data;
+}
 
 export async function createCompliancePackage(projectId: string) {
   const { data } = await api.post<CompliancePackageRecord>(
@@ -1160,7 +1221,7 @@ export async function runProjectWorkflowAction(payload: {
 export async function createRemediationAction(
   projectId: string,
   obligationId: string,
-  payload: { title: string; findingId: string },
+  payload: { title: string; findingId: string; ownerId?: string; dueAt?: string },
 ) {
   const { data } = await api.post(
     `/ai-systems/${projectId}/obligations/${obligationId}/actions`,

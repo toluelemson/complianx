@@ -17,7 +17,7 @@ export function RequirementMetadata({
 }) {
   return (
     <div className={className}>
-      <p className="text-xs text-slate-500">
+      <p className="text-[13px] text-slate-500">
         {requirement.catalogueId ??
           requirement.key ??
           'Catalogue ID unavailable'}{' '}
@@ -26,7 +26,7 @@ export function RequirementMetadata({
           requirement.legalReference ??
           'AI Act article not specified'}
       </p>
-      <dl className="mt-2 grid gap-2 text-xs text-slate-600 sm:grid-cols-2">
+      <dl className="mt-2 grid gap-3 text-[13px] leading-5 text-slate-600 sm:grid-cols-2">
         <div>
           <dt className="font-semibold text-slate-700">
             Trustworthiness principle
@@ -34,7 +34,7 @@ export function RequirementMetadata({
           <dd>{formatPrinciple(requirement.trustworthinessPrinciple)}</dd>
         </div>
         <div>
-          <dt className="font-semibold text-slate-700">Verification method</dt>
+          <dt className="font-semibold text-slate-700">How to verify</dt>
           <dd>{requirement.verificationMethod ?? 'Not specified'}</dd>
         </div>
         <div className="sm:col-span-2">

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { trackMarketingEvent } from '@/platform/analytics/marketing';
+import { useAuth } from '@/app/providers/AuthContext';
 import type {
   BillingPlan,
   BillingUsage,
@@ -29,9 +30,11 @@ export function useProjectDocuments(
   monetizationEnabled: boolean,
   readiness?: GenerationReadiness,
   onDocumentsChanged?: () => void,
+  initialType?: string,
 ) {
+  const { activeCompanyId } = useAuth();
   const [selectedDocumentTypes, setSelectedDocumentTypes] = useState<string[]>(
-    () => [...DEFAULT_DOCUMENT_SELECTION],
+    () => initialType && DOCUMENT_GENERATION_OPTIONS.some(option => option.type === initialType) ? [initialType] : [...DEFAULT_DOCUMENT_SELECTION],
   );
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [previewDoc, setPreviewDoc] = useState<DocumentItem | null>(null);
@@ -41,11 +44,13 @@ export function useProjectDocuments(
   const previewUrlRef = useRef<string | null>(null);
   const generationRefreshTimersRef = useRef<number[]>([]);
   const planQuery = useQuery<BillingPlan>({
-    queryKey: ['billing', 'plan'],
+    queryKey: ['billing', 'plan', activeCompanyId],
+    enabled: monetizationEnabled && Boolean(activeCompanyId),
     queryFn: getBillingPlan,
   });
   const usageQuery = useQuery<BillingUsage>({
-    queryKey: ['billing', 'usage'],
+    queryKey: ['billing', 'usage', activeCompanyId],
+    enabled: monetizationEnabled && Boolean(activeCompanyId),
     queryFn: getBillingUsage,
   });
   const docLimit = !monetizationEnabled

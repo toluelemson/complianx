@@ -1,13 +1,15 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Link, Navigate, useParams } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Navigate, useParams } from 'react-router-dom';
+import { WorkspaceLink as Link } from '@/app/layout/WorkspaceLink';
+import { Button } from '@/shared/components/ui/button';
+import { displayLabel } from '@/shared/utilities/display';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AppShell } from '@/app/layout/AppShell';
 import { useAuth } from '@/app/providers/AuthContext';
-import { HelpTooltip } from '@/shared/components/ui/help-tooltip';
 import { RequirementMetadata } from '../components/RequirementMetadata';
 import {
   createProjectAssessment,
-  getAssessmentWorkspace,
+  getAssessmentWorkspace, getProject,
   updateAssessmentScoring,
   type AssessmentWorkspace,
 } from '../api';
@@ -50,13 +52,20 @@ function toRowDrafts(workspace: AssessmentWorkspace | null | undefined) {
 
 export default function ProjectAssessmentPage() {
   const { projectId = '' } = useParams<{ projectId: string }>();
-  const { token, initializing, activeCompanyId } = useAuth();
+  const { token, initializing, activeCompanyId, user } = useAuth();
   const client = useQueryClient();
   const workspace = useQuery({
     queryKey: ['assessmentWorkspace', projectId, activeCompanyId],
     enabled: Boolean(token && projectId && activeCompanyId),
     queryFn: () => getAssessmentWorkspace(projectId),
   });
+  const project = useQuery({
+    queryKey: ['project', projectId, activeCompanyId],
+    enabled: Boolean(token && projectId && activeCompanyId),
+    queryFn: () => getProject(projectId),
+  });
+  const canEdit = Boolean(project.data && (['OWNER', 'REVIEWER', 'APPROVER'].includes(project.data.viewerRole ?? '') ||
+    user?.companies?.some(m => m.companyId === activeCompanyId && m.role === 'ADMIN')));
   const [weightingChoice, setWeightingChoice] = useState('STANDARD');
   const [targetBand, setTargetBand] = useState('READY');
   const [rows, setRows] = useState<Record<string, RowDraft>>({});
@@ -72,7 +81,7 @@ export default function ProjectAssessmentPage() {
     mutationFn: () => createProjectAssessment(projectId),
     onSuccess: () =>
       void client.invalidateQueries({
-        queryKey: ['assessmentWorkspace', projectId],
+        queryKey: ['assessmentWorkspace', projectId, activeCompanyId],
       }),
   });
   const save = useMutation({
@@ -100,37 +109,24 @@ export default function ProjectAssessmentPage() {
     },
     onSuccess: () =>
       void client.invalidateQueries({
-        queryKey: ['assessmentWorkspace', projectId],
+        queryKey: ['assessmentWorkspace', projectId, activeCompanyId],
       }),
   });
   const current = workspace.data;
-  const statusLabel = useMemo(
-    () => current?.status.replaceAll('_', ' ').toLowerCase() ?? '',
-    [current?.status],
-  );
+  const statusLabel = displayLabel(current?.status);
+  const readOnly = !canEdit || current?.status === 'FINALIZED' || current?.status === 'ARCHIVED';
 
   if (!initializing && !token) return <Navigate to="/login" replace />;
   return (
     <AppShell title="Compliance scoring" projectId={projectId}>
-      <div className="hz-console-content space-y-6">
-        <div>
-          <Link
-            to={`/projects/${projectId}/overview`}
-            className="text-sm text-slate-500 hover:text-sky-600"
-          >
-            ← Project overview
-          </Link>
-          <h1 className="mt-3 text-2xl font-semibold text-slate-900">
-            Compliance scoring
-          </h1>
-          <span className="mt-2 inline-flex">
-            <HelpTooltip label="About compliance scoring">
-              Use this advanced audit tool to score applicable requirements and
-              retain a versioned record of rationale and evidence links.
-            </HelpTooltip>
-          </span>
+      <div className="ndx-stack">
+        <div className="ndx-between">
+          <h2>Compliance scoring</h2>
+          <div className="ndx-actions">
+            <Link to={`/projects/${projectId}/classification`} className="ndx-link">Classification</Link>
+            <Link to={`/projects/${projectId}/traceability`} className="ndx-link">Traceability</Link>
+          </div>
         </div>
-
         {workspace.isLoading ? (
           <p className="text-sm text-slate-500">Loading assessment…</p>
         ) : null}
@@ -143,7 +139,7 @@ export default function ProjectAssessmentPage() {
           </p>
         ) : null}
         {!workspace.isLoading && !current ? (
-          <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+          <section className="ndx-surface ndx-pad">
             <h2 className="text-lg font-semibold text-slate-900">
               Start an assessment
             </h2>
@@ -155,7 +151,7 @@ export default function ProjectAssessmentPage() {
               <button
                 type="button"
                 onClick={() => create.mutate()}
-                disabled={create.isPending}
+                disabled={!canEdit || create.isPending}
                 className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-60"
               >
                 {create.isPending ? 'Creating…' : 'Create assessment'}
@@ -177,7 +173,7 @@ export default function ProjectAssessmentPage() {
 
         {current ? (
           <>
-            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <section className="ndx-surface ndx-pad">
               <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
                 <ReadOnly
                   label="Catalogue version"
@@ -205,28 +201,28 @@ export default function ProjectAssessmentPage() {
                   label="Assessment date"
                   value={new Date(current.assessmentDate).toLocaleDateString()}
                 />
-                <label className="text-sm font-medium text-slate-700">
+                <label className="ndx-field">
                   Weighting choice
                   <select
                     aria-label="Weighting choice"
-                    disabled={current.status === 'FINALIZED'}
+                    disabled={readOnly || save.isPending}
                     value={weightingChoice}
                     onChange={(event) => setWeightingChoice(event.target.value)}
-                    className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                    className="ndx-control"
                   >
                     <option value="STANDARD">Standard</option>
                     <option value="EQUAL">Equal</option>
                     <option value="RISK_WEIGHTED">Risk weighted</option>
                   </select>
                 </label>
-                <label className="text-sm font-medium text-slate-700">
+                <label className="ndx-field">
                   Target band
                   <select
                     aria-label="Target band"
-                    disabled={current.status === 'FINALIZED'}
+                    disabled={readOnly || save.isPending}
                     value={targetBand}
                     onChange={(event) => setTargetBand(event.target.value)}
-                    className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                    className="ndx-control"
                   >
                     <option value="READY">Ready</option>
                     <option value="NEEDS_ATTENTION">Needs attention</option>
@@ -236,32 +232,31 @@ export default function ProjectAssessmentPage() {
               </div>
               <Link
                 to={`/projects/${projectId}/traceability`}
-                className="mt-4 inline-flex text-sm font-semibold text-sky-700"
+                className="ndx-link mt-4 inline-flex"
               >
                 Edit assessor and traceability →
               </Link>
             </section>
 
             {current.status === 'FINALIZED' ? (
-              <section className="rounded-2xl border border-emerald-200 bg-emerald-50 p-5 text-sm text-emerald-900">
+              <section className="ndx-notice">
                 This assessment version is finalized and read-only. Its scores,
                 rationale, evidence links, and change history are preserved.
               </section>
             ) : null}
 
             {!current.requirementRows.length ? (
-              <section className="rounded-2xl border border-amber-200 bg-amber-50 p-5 text-sm text-amber-900">
-                No applicable requirement rows yet. Complete{' '}
+              <section className="ndx-notice ndx-warning">
+                No applicable requirements yet.
                 <Link
                   className="font-semibold underline"
                   to={`/projects/${projectId}/classification`}
                 >
-                  Classification
-                </Link>{' '}
-                to generate them.
+                  Open classification
+                </Link>
               </section>
             ) : null}
-            {current.requirementRows.map((row) => {
+            {current.requirementRows.map((row, index) => {
               const draft = rows[row.obligationId];
               const setDraft = (patch: Partial<RowDraft>) =>
                 setRows((previous) => ({
@@ -273,26 +268,24 @@ export default function ProjectAssessmentPage() {
                   },
                 }));
               return (
-                <section
-                  key={row.id}
-                  className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
-                >
-                  <h2 className="font-semibold text-slate-900">
-                    {row.obligation.obligation.title}
-                  </h2>
+                <details key={row.id} className="ndx-surface ndx-pad ndx-score-row" open={index === 0}>
+                  <summary>
+                    <span>{row.obligation.obligation.title}</span>
+                    <small>{draft?.score ? draft.score + ' / 100' : displayLabel(draft?.state ?? row.state)}</small>
+                  </summary>
                   <RequirementMetadata
                     requirement={{
                       ...row.obligation.obligation,
                       catalogueId: row.requirementId,
                     }}
-                    className="mt-1"
+                    className="mt-4"
                   />
                   <div className="mt-4 grid gap-4 md:grid-cols-3">
-                    <label className="text-sm font-medium text-slate-700">
+                    <label className="ndx-field">
                       Score (0–100)
                       <input
                         aria-label={`Score for ${row.obligation.obligation.title}`}
-                        disabled={current.status === 'FINALIZED'}
+                        disabled={readOnly || save.isPending}
                         type="number"
                         min="0"
                         max="100"
@@ -301,19 +294,19 @@ export default function ProjectAssessmentPage() {
                         onChange={(event) =>
                           setDraft({ score: event.target.value })
                         }
-                        className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                        className="ndx-control"
                       />
                     </label>
-                    <label className="text-sm font-medium text-slate-700">
+                    <label className="ndx-field">
                       State
                       <select
                         aria-label={`State for ${row.obligation.obligation.title}`}
-                        disabled={current.status === 'FINALIZED'}
+                        disabled={readOnly || save.isPending}
                         value={draft?.state ?? row.state}
                         onChange={(event) =>
                           setDraft({ state: event.target.value })
                         }
-                        className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                        className="ndx-control"
                       >
                         {rowStates.map(([value, label]) => (
                           <option key={value} value={value}>
@@ -322,11 +315,11 @@ export default function ProjectAssessmentPage() {
                         ))}
                       </select>
                     </label>
-                    <label className="text-sm font-medium text-slate-700">
+                    <label className="ndx-field">
                       Weight
                       <input
                         aria-label={`Weight for ${row.obligation.obligation.title}`}
-                        disabled={current.status === 'FINALIZED'}
+                        disabled={readOnly || save.isPending}
                         type="number"
                         min="0"
                         max="100"
@@ -335,61 +328,58 @@ export default function ProjectAssessmentPage() {
                         onChange={(event) =>
                           setDraft({ weight: event.target.value })
                         }
-                        className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                        className="ndx-control"
                       />
                     </label>
                   </div>
-                  <label className="mt-4 block text-sm font-medium text-slate-700">
+                  <label className="mt-4 ndx-field">
                     Rationale
                     <textarea
                       aria-label={`Rationale for ${row.obligation.obligation.title}`}
-                      disabled={current.status === 'FINALIZED'}
+                      disabled={readOnly || save.isPending}
                       value={draft?.rationale ?? ''}
                       onChange={(event) =>
                         setDraft({ rationale: event.target.value })
                       }
                       rows={3}
-                      className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                      className="ndx-control"
                     />
                   </label>
-                  <label className="mt-4 block text-sm font-medium text-slate-700">
-                    Evidence links
-                    <span className="ml-1 font-normal text-slate-500">
-                      (one HTTP(S) URL per line)
-                    </span>
+                  <label className="mt-4 ndx-field">
+                    Evidence links · one HTTPS URL per line
                     <textarea
                       aria-label={`Evidence links for ${row.obligation.obligation.title}`}
-                      disabled={current.status === 'FINALIZED'}
+                      disabled={readOnly || save.isPending}
                       value={draft?.evidenceLinks ?? ''}
                       onChange={(event) =>
                         setDraft({ evidenceLinks: event.target.value })
                       }
                       rows={3}
                       placeholder="https://…"
-                      className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                      className="ndx-control"
                     />
                   </label>
-                </section>
+                  <Link className="ndx-link mt-4 inline-flex" to={`/projects/${projectId}/requirements#requirement-${row.obligationId}`}>Open requirement</Link>
+                </details>
               );
             })}
-            <div className="flex items-center gap-3">
-              <button
+            <div className="flex items-center gap-3 flex-wrap">
+              <Button
                 type="button"
                 onClick={() => {
-                  if (current.status !== 'FINALIZED') save.mutate();
+                  if (!readOnly) save.mutate();
                 }}
                 disabled={
                   save.isPending ||
                   !current.requirementRows.length ||
-                  current.status === 'FINALIZED'
+                  readOnly
                 }
-                className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-60"
               >
                 {save.isPending ? 'Saving…' : 'Save scoring'}
-              </button>
+              </Button>
               {save.isSuccess ? (
                 <span className="text-sm text-emerald-700">
-                  Saved as version {current.versionNumber + 1}.
+                  Scoring saved.
                 </span>
               ) : null}
               {save.isError ? (
@@ -400,7 +390,7 @@ export default function ProjectAssessmentPage() {
               ) : null}
             </div>
 
-            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <section className="ndx-surface ndx-pad">
               <h2 className="text-lg font-semibold text-slate-900">
                 Change history
               </h2>
@@ -436,10 +426,10 @@ export default function ProjectAssessmentPage() {
 function ReadOnly({ label, value }: { label: string; value: string }) {
   return (
     <div>
-      <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
+      <p className="text-[13px] text-slate-500">
         {label}
       </p>
-      <p className="mt-1 text-sm font-semibold capitalize text-slate-800">
+      <p className="mt-1 text-sm font-semibold text-slate-800">
         {value}
       </p>
     </div>

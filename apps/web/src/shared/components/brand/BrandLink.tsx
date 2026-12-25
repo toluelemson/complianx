@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 
 interface BrandLinkProps {
+  to?: string;
   brandClassName?: string;
   className?: string;
   iconClassName?: string;
@@ -9,6 +10,7 @@ interface BrandLinkProps {
 }
 
 export function BrandLink({
+  to = '/',
   brandClassName,
   className = 'flex items-center gap-3',
   iconClassName,
@@ -16,11 +18,11 @@ export function BrandLink({
   label = 'Neuraldocx',
 }: BrandLinkProps) {
   return (
-    <Link to="/" className={className}>
+    <Link to={to} className={className} aria-label={label}>
       <div className={iconClassName}>
         <img
           src="/neuraldocx-mark.svg"
-          alt={label}
+          alt=""
           className={imageClassName}
         />
       </div>

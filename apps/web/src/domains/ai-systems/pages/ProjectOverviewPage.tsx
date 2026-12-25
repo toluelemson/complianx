@@ -1,252 +1,110 @@
-import { useState } from 'react';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { isAxiosError } from 'axios';
+import { ArrowRight, ChevronRight, CircleAlert, Clock3, FileCheck2, ListChecks } from 'lucide-react';
+import type { ProjectWorkflowAction } from '@complianx/contracts/ai-systems';
 import { AppShell } from '@/app/layout/AppShell';
+import { WorkspaceLink } from '@/app/layout/WorkspaceLink';
 import { useAuth } from '@/app/providers/AuthContext';
-import { HelpTooltip } from '@/shared/components/ui/help-tooltip';
+import { Button } from '@/shared/components/ui/button';
+import { EmptyState, Person, Status } from '@/shared/components/ui/workspace';
+import { displayLabel } from '@/shared/utilities/display';
 import { getProjectWorkflowSummary } from '../api';
-import {
-  PROJECT_WORKFLOW_STAGES,
-  projectWorkflowStagePath,
-} from '../lib/workflow-stages';
+
+function ActionRow({ action }: { action: ProjectWorkflowAction }) {
+  const Icon = action.category === 'WAITING' ? Clock3 : action.category === 'BLOCKED' ? CircleAlert : ListChecks;
+  return <WorkspaceLink to={action.href} className="ndx-row ndx-task-row">
+    <span className="ndx-task-icon"><Icon size={18}/></span>
+    <span>
+      <strong>{action.title}</strong>
+      <small>{action.detail}</small>
+    </span>
+    <small>{action.assignee?.email ?? (action.permission === 'REVIEWER_OR_APPROVER' ? 'Reviewer unassigned' : 'Project owner')}</small>
+    <span className="ndx-row-action">{action.actionLabel}<ChevronRight size={16}/></span>
+  </WorkspaceLink>;
+}
 
 export default function ProjectOverviewPage() {
   const { projectId = '' } = useParams<{ projectId: string }>();
-  const { token, initializing, activeCompanyId } = useAuth();
-  const [showGuide, setShowGuide] = useState(
-    () =>
-      typeof window === 'undefined' ||
-      window.localStorage.getItem('neuraldocx-guided-intro') !== 'dismissed',
-  );
-  const enabled = Boolean(token && projectId && activeCompanyId);
+  const { token, initializing, activeCompanyId, user } = useAuth();
   const summaryQuery = useQuery({
     queryKey: ['project-workflow-summary', projectId, activeCompanyId],
-    enabled,
+    enabled: Boolean(token && projectId && activeCompanyId),
     queryFn: () => getProjectWorkflowSummary(projectId),
-    staleTime: 0,
     refetchOnMount: 'always',
   });
-
-  if (!initializing && !token) return <Navigate to="/login" replace />;
-
-  if (summaryQuery.isError || !activeCompanyId) {
-    const unavailable =
-      !activeCompanyId ||
-      (isAxiosError(summaryQuery.error) &&
-        [403, 404].includes(summaryQuery.error.response?.status ?? 0));
-    const title = unavailable
-      ? 'AI system unavailable'
-      : 'Could not load the workflow';
-    return (
-      <AppShell title={title}>
-        <div className="hz-console-content">
-          <section className="rounded-2xl border border-amber-200 bg-amber-50 p-6 text-amber-950">
-            <h1 className="text-xl font-semibold">{title}</h1>
-            <p className="mt-2 text-sm text-amber-900">
-              {unavailable
-                ? 'Check that you are in the correct company workspace.'
-                : 'Retry to load the current workflow status.'}
-            </p>
-            {!unavailable && (
-              <button
-                type="button"
-                onClick={() => void summaryQuery.refetch()}
-                className="hz-button hz-button--outline mt-5 mr-3"
-              >
-                Retry
-              </button>
-            )}
-            <Link
-              to="/dashboard"
-              className="mt-5 inline-flex rounded-lg bg-amber-950 px-4 py-2 text-sm font-semibold text-white"
-            >
-              Return to dashboard
-            </Link>
-          </section>
-        </div>
-      </AppShell>
-    );
-  }
-
   const summary = summaryQuery.data;
-  const loading = summaryQuery.isPending;
-  const nextAction = summary?.nextAction;
-  const completedStages = summary?.completedStages ?? [];
-
-  return (
-    <AppShell title={summary?.name ?? 'Project overview'} projectId={projectId}>
-      <div className="hz-console-content space-y-5">
-        {showGuide ? (
-          <section className="rounded-2xl border border-sky-200 bg-sky-50 p-5 text-sky-950 shadow-sm">
-            <div className="flex flex-wrap items-start justify-between gap-4">
-              <div>
-                <p className="text-xs font-bold uppercase tracking-[0.16em] text-sky-700">
-                  New to Neuraldocx?
-                </p>
-                <h2 className="mt-1 text-lg font-semibold">
-                  Follow one task at a time.
-                </h2>
-                <p className="mt-1 max-w-2xl text-sm leading-6 text-sky-900">
-                  Describe the system, check what applies, complete the work,
-                  add proof, and then ask a person to review it.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  window.localStorage.setItem(
-                    'neuraldocx-guided-intro',
-                    'dismissed',
-                  );
-                  setShowGuide(false);
-                }}
-                className="text-sm font-semibold text-sky-800 hover:underline"
-              >
-                Got it
-              </button>
-            </div>
-            <Link
-              to="/demo/loan-approval-ai"
-              className="mt-3 inline-flex text-sm font-semibold text-sky-800 hover:underline"
-            >
-              Try a safe fictional example →
-            </Link>
-          </section>
-        ) : null}
-
-        <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <div className="flex flex-wrap items-start justify-between gap-6">
-            <div className="max-w-2xl">
-              <p className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">
-                Your next task
-              </p>
-              <h1 className="mt-2 text-2xl font-semibold text-slate-950">
-                {loading
-                  ? 'Finding your next task…'
-                  : (nextAction?.title ?? 'No next task')}
-              </h1>
-              <p className="mt-2 text-sm leading-6 text-slate-600">
-                {loading
-                  ? 'Checking your saved work and review status.'
-                  : (nextAction?.detail ??
-                    'Review the project’s recorded status below.')}
-              </p>
-              {nextAction ? (
-                <Link
-                  to={nextAction.href}
-                  className="mt-5 inline-flex rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800"
-                >
-                  {nextAction.actionLabel} →
-                </Link>
-              ) : null}
-            </div>
-            <div className="min-w-48 rounded-xl border border-slate-200 bg-slate-50 p-4 text-slate-950">
-              <p className="text-3xl font-semibold">
-                {loading ? '—' : completedStages.length} of{' '}
-                {PROJECT_WORKFLOW_STAGES.length}
-              </p>
-              <p className="mt-1 text-xs text-slate-500">
-                guided steps complete
-              </p>
-              <div className="mt-3 h-2 overflow-hidden rounded-full bg-slate-200">
-                <div
-                  className="h-full rounded-full bg-emerald-500 transition-all"
-                  style={{
-                    width: `${(completedStages.length / PROJECT_WORKFLOW_STAGES.length) * 100}%`,
-                  }}
-                />
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <h2 className="font-semibold text-slate-900">Your 5-stage plan</h2>
-          <ol className="mt-4 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
-            {PROJECT_WORKFLOW_STAGES.map((stage) => {
-              const current = nextAction?.stage === stage.id;
-              const complete = completedStages.includes(stage.id);
-              return (
-                <li
-                  key={stage.id}
-                  className={`flex items-center justify-between gap-3 rounded-xl border px-3 py-3 ${
-                    current
-                      ? 'border-sky-300 bg-sky-50'
-                      : complete
-                        ? 'border-emerald-200 bg-emerald-50'
-                        : 'border-slate-200'
-                  }`}
-                >
-                  <div>
-                    <p className="text-xs font-bold uppercase tracking-wide text-slate-500">
-                      {current
-                        ? 'Current task'
-                        : complete
-                          ? 'Complete'
-                          : `Stage ${stage.number}`}
-                    </p>
-                    <p className="mt-1 text-sm font-semibold text-slate-900">
-                      {stage.label}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <HelpTooltip label={`About ${stage.label}`}>
-                      {stage.description}
-                    </HelpTooltip>
-                    <Link
-                      to={projectWorkflowStagePath(projectId, stage)}
-                      aria-label={`Open ${stage.label}`}
-                      className="text-sm font-semibold text-sky-700 hover:underline"
-                    >
-                      Open →
-                    </Link>
-                  </div>
-                </li>
-              );
-            })}
-          </ol>
-        </section>
-
-        {summary && (
-          <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <div>
-              <h2 className="font-semibold text-slate-900">
-                Project status ·{' '}
-                {summary.workflowStatus.replaceAll('_', ' ').toLowerCase()}
-              </h2>
-              {summary.classificationCategory && (
-                <p className="mt-2 text-sm text-slate-700">
-                  Recorded classification:{' '}
-                  {summary.classificationCategory.replaceAll('_', ' ')}
-                </p>
-              )}
-              <div className="mt-3 flex flex-wrap gap-3 text-sm">
-                <Metric value={summary.blockers} label="blockers" />
-                <Metric value={summary.waiting} label="awaiting review" />
-                <Metric
-                  value={summary.verifiedRequirements}
-                  label={`of ${summary.applicableRequirements} applicable requirements approved with verified evidence`}
-                />
-              </div>
-            </div>
-            <Link
-              to={`/projects/${projectId}/requirements`}
-              className="text-sm font-semibold text-sky-700 hover:underline"
-            >
-              View project issues →
-            </Link>
-          </section>
-        )}
-      </div>
-    </AppShell>
+  if (!initializing && !token) return <Navigate to="/login" replace />;
+  if (summaryQuery.isError || !activeCompanyId) {
+    const unavailable = !activeCompanyId || (isAxiosError(summaryQuery.error) && [403, 404].includes(summaryQuery.error.response?.status ?? 0));
+    return <AppShell>
+      <section role="alert" className="ndx-surface ndx-pad space-y-3">
+        <h1>{unavailable ? 'AI system unavailable' : 'Could not load the workflow'}</h1>
+        {unavailable && <p>Check that you are in the correct organization.</p>}
+        <div className="ndx-actions">
+          {!unavailable && <Button variant="outline" type="button" onClick={() => void summaryQuery.refetch()}>Retry</Button>}
+          <Button asChild><Link to="/dashboard">Return to dashboard</Link></Button>
+        </div>
+      </section>
+    </AppShell>;
+  }
+  const action = summary?.nextAction;
+  const others = (summary?.actions ?? []).filter(item =>
+    item.title !== action?.title || item.href !== action?.href,
   );
-}
-
-function Metric({ value, label }: { value: number; label: string }) {
+  const company = user?.companies?.find(m => m.companyId === activeCompanyId);
+  const base = `/projects/${projectId}`;
   return (
-    <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-slate-600">
-      <strong className="text-slate-950">{value}</strong> {label}
-    </span>
+    <AppShell projectId={projectId}>
+      {!summary ? <p role="status">Loading workflow…</p> : (
+        <div className="ndx-stack">
+          {action && <section className="ndx-surface ndx-pad ndx-overview-next">
+            <div>
+              <div className="flex flex-wrap items-center gap-3">
+                <small>Next action</small>
+                <Person name={action.assignee?.email} label={action.permission === 'REVIEWER_OR_APPROVER' ? 'Reviewer unassigned' : 'Project owner'}/>
+              </div>
+              <h2>{action.title}</h2>
+              <p>{action.detail}</p>
+            </div>
+            <Button asChild>
+              <WorkspaceLink to={action.href}>{action.actionLabel}<ArrowRight size={17}/></WorkspaceLink>
+            </Button>
+          </section>}
+          <div className="ndx-split">
+            <section className="ndx-surface">
+              <div className="ndx-section-heading">
+                <h2>Outstanding work</h2>
+                {others.length > 0 && <span className="ndx-count">{others.length}</span>}
+              </div>
+              {others.length ? others.map(item => (
+                <ActionRow action={item} key={item.href + item.title}/>
+              )) : <EmptyState title={action ? 'No other open items' : 'No open items'} icon={FileCheck2}/>}
+            </section>
+            <aside className="ndx-surface ndx-pad ndx-overview-details space-y-4">
+              <h2>System details</h2>
+              <div>
+                <div className="ndx-info-pair"><small>Owner</small><Person name={summary.owner?.email}/></div>
+                {company?.companyName && <div className="ndx-info-pair"><small>Organization</small><strong>{company.companyName}</strong></div>}
+                <div className="ndx-info-pair"><small>Classification</small><strong>{displayLabel(summary.classificationCategory) || 'Not assessed'}</strong></div>
+                <div className="ndx-info-pair"><small>Requirements</small><strong>{summary.verifiedRequirements} of {summary.applicableRequirements} approved</strong></div>
+                <div className="ndx-info-pair"><small>Project review</small>
+                  <Status tone={summary.workflowStatus === 'APPROVED' ? 'success' : summary.workflowStatus === 'CHANGES_REQUESTED' ? 'warning' : 'neutral'}>
+                    {displayLabel(summary.workflowStatus)}
+                  </Status>
+                </div>
+              </div>
+              <div className="ndx-divider pt-4">
+                <small>Intended use</small>
+                <p className="mt-1">{summary.intendedUse || 'Add the intended use in Register.'}</p>
+              </div>
+              <WorkspaceLink className="inline-flex items-center gap-2 ndx-link" to={base + '/ai-system-profile'}>
+                System profile<ArrowRight size={16}/>
+              </WorkspaceLink>
+            </aside>
+          </div>
+        </div>
+      )}
+    </AppShell>
   );
 }

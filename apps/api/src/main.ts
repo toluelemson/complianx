@@ -131,7 +131,10 @@ async function bootstrap() {
   app.useGlobalPipes(new ValidationPipe({ whitelist: true }));
   const prismaService = app.get(PrismaService);
   await prismaService.enableShutdownHooks(app);
-  await app.listen(config.getOrThrow<number>('PORT'));
+  const port = config.getOrThrow<number>('PORT');
+  const bindHost = config.get<string>('API_BIND_HOST');
+  if (bindHost) await app.listen(port, bindHost);
+  else await app.listen(port);
 }
 
 void bootstrap();

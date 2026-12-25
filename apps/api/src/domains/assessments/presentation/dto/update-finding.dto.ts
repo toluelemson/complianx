@@ -3,6 +3,10 @@ import { IsEnum, ValidateIf, IsString } from 'class-validator';
 
 export class UpdateFindingDto {
   @ValidateIf((_object, value) => value !== undefined)
+  @IsString()
+  obligationId?: string;
+
+  @ValidateIf((_object, value) => value !== undefined)
   @IsEnum(FindingStatus)
   status?: FindingStatus;
 

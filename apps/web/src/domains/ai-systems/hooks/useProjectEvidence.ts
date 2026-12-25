@@ -6,12 +6,8 @@ import type {
   SectionArtifactItem,
   SectionWithMeta,
 } from '@complianx/contracts/ai-systems';
-import {
-  deleteArtifact,
-  downloadArtifact,
-  reviewArtifact,
-  uploadArtifact,
-} from '../api';
+import { deleteArtifact, reviewArtifact, uploadArtifact } from '../api';
+import { downloadEvidence } from '../lib/download-evidence';
 
 type EvidencePurpose = 'GENERIC' | 'DATASET' | 'MODEL';
 
@@ -111,14 +107,7 @@ export function useProjectEvidence(
   const handleArtifactDownload = async (artifact: SectionArtifactItem) => {
     try {
       if (!token) throw new Error('Not authenticated');
-      const url = URL.createObjectURL(await downloadArtifact(artifact.id));
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = artifact.originalName;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      URL.revokeObjectURL(url);
+      await downloadEvidence(artifact);
     } catch {
       toast.error('Unable to download evidence');
     }

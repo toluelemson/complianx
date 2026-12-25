@@ -21,10 +21,10 @@ vi.mock('@/app/layout/AppShell', () => ({
 vi.mock('../components/NewProjectModal', () => ({
   NewProjectModal: (props: {
     isOpen: boolean;
-    onSubmit: (values: { name: string }) => void;
+    onSubmit: (values: { name: string }, continueToAssessment: boolean) => void;
   }) =>
     props.isOpen ? (
-      <button type="button" onClick={() => props.onSubmit({ name: 'System' })}>
+      <button type="button" onClick={() => props.onSubmit({ name: 'System' }, true)}>
         Submit system
       </button>
     ) : null,
@@ -69,12 +69,12 @@ describe('AI system onboarding entry', () => {
       </QueryClientProvider>,
     );
 
-    expect(await screen.findByText('Your first 30 minutes')).toBeVisible();
+    expect(await screen.findByText('Register your first AI system')).toBeVisible();
     expect(
       screen.getByRole('link', { name: 'Try a safe fictional example' }),
     ).toHaveAttribute('href', '/demo/loan-approval-ai');
     fireEvent.click(
-      screen.getByRole('button', { name: 'Add your first AI system' }),
+      screen.getByRole('button', { name: 'Add an AI system' }),
     );
     expect(screen.getByRole('button', { name: 'Submit system' })).toBeVisible();
   });

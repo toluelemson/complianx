@@ -4,6 +4,7 @@ export interface SignupCommand {
   companyName?: string;
   companyId?: string;
   invitationToken?: string;
+  publicResultId?: string;
   accountType?: 'personal' | 'organization';
 }
 

@@ -85,10 +85,10 @@ describe('AppShell notifications', () => {
     );
   });
 
-  it('links to a dedicated advanced tools page without a dropdown', () => {
+  it('opens the project menu and links to the dedicated advanced tools page', () => {
     renderShell('/projects/project-1/overview', 'project-1');
 
-    expect(screen.queryByRole('button', { name: 'Advanced tools' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Project tools' }));
     expect(
       screen.getByRole('link', { name: 'Advanced tools' }),
     ).toHaveAttribute('href', '/projects/project-1/advanced');
@@ -117,8 +117,8 @@ describe('AppShell notifications', () => {
       'href',
       '/projects/project-1/compliance-package',
     );
-    expect(
-      screen.getByRole('link', { name: 'Evidence and proof' }),
-    ).toHaveAttribute('href', '/projects/project-1/evidence');
+    expect(screen.getByRole('navigation', { name: 'Project stages' })).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Overview' })).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('link', { name: 'Messages' })).toHaveAttribute('href', '/projects/project-1/messages');
   });
 });

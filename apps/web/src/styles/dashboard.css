@@ -1,21 +1,43 @@
-/* Dashboard layout adaptation using the shared --hz semantic system. */
-.hz-dashboard { display: grid; gap: var(--hz-space-11); min-width: 0; color: var(--hz-color-text); }
-.hz-dashboard__header { padding-bottom: var(--hz-space-8); border-bottom: var(--hz-border-default); }
-.hz-dashboard__metric-card,
-.hz-dashboard__assigned,
-.hz-dashboard__table { border: var(--hz-border-default); border-radius: var(--hz-radius-card); background: var(--hz-color-surface); box-shadow: var(--hz-shadow-card); }
-.hz-dashboard__metric-card { min-width: 0; }
-.hz-dashboard__assigned,
-.hz-dashboard__table { overflow: hidden; }
-.hz-dashboard__assigned a:hover { border-color: var(--hz-color-brand); }
-.hz-dashboard__table thead { background: var(--hz-color-surface-subtle); color: var(--hz-color-text-muted); }
-.hz-dashboard__table tbody tr { border-color: var(--hz-color-border); }
-.hz-dashboard__table tbody tr:hover { background: var(--hz-color-surface-subtle); }
-.hz-dashboard .text-slate-900,
-.hz-dashboard .text-slate-800,
-.hz-dashboard .text-slate-700 { color: var(--hz-color-text) !important; }
-.hz-dashboard .text-slate-600,
-.hz-dashboard .text-slate-500 { color: var(--hz-color-text-secondary) !important; }
-.hz-dashboard .text-slate-400 { color: var(--hz-color-text-muted) !important; }
-.hz-dashboard .text-sky-600,
-.hz-dashboard .hover\:text-sky-600:hover { color: var(--hz-color-brand) !important; }
+.ndx-systems-row { grid-template-columns: minmax(0, 2.1fr) minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, .8fr) minmax(0, 1.45fr) 36px; }
+.ndx-systems-row .ndx-menu-trigger { justify-content: center; padding: 6px; width: 36px; }
+.ndx-system-name a { display: block; }
+.ndx-system-name a:hover strong { text-decoration: underline; text-underline-offset: 3px; }
+.ndx-queue-row { grid-template-columns: minmax(0, 2fr) minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1fr); }
+.ndx-document-row { grid-template-columns: minmax(0, 2fr) minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1.6fr); }
+.ndx-document-row .ndx-actions { justify-content: flex-start; }
+.ndx-document-row .ndx-person { flex-wrap: wrap; }
+.ndx-overview-next { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
+.ndx-overview-next h2 { margin-top: 12px; }
+.ndx-overview-next p { color: var(--cx-text-secondary); margin-top: 4px; }
+.ndx-overview-next .hz-button { flex-shrink: 0; }
+.ndx-task-row { grid-template-columns: 32px minmax(0, 1fr) minmax(88px, .34fr) minmax(120px, .46fr); }
+.ndx-task-icon { display: grid; place-items: center; color: var(--ndx-warning-text); background: var(--ndx-warning-surface); width: 32px; height: 32px; border-radius: var(--cx-radius); }
+.ndx-task-row .ndx-row-action { justify-content: space-between; }
+.ndx-overview-details .ndx-info-pair + .ndx-info-pair { margin-top: 14px; }
+.ndx-document-filters { border-bottom: 0; padding: 0 var(--ndx-pad) 12px; }
+
+@media (max-width: 965px) {
+  .ndx-systems-row { grid-template-columns: minmax(0, 1.7fr) minmax(0, 1.1fr) minmax(0, 1fr) minmax(0, 1.2fr) 36px; }
+  .ndx-systems-row .ndx-system-stage, .ndx-systems-row.ndx-column-head > :nth-child(4) { display: none; }
+  .ndx-document-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, .7fr) minmax(0, 1.15fr); }
+}
+@media (max-width: 700px) {
+  .ndx-row.ndx-systems-row, .ndx-row.ndx-queue-row, .ndx-row.ndx-document-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 12px 8px;
+  }
+  .ndx-systems-row .ndx-system-name { grid-row: 1; grid-column: 1; }
+  .ndx-systems-row .ndx-system-menu { grid-row: 1; grid-column: 2; justify-self: end; }
+  .ndx-systems-row .ndx-system-owner { grid-column: 1; grid-row: 2; }
+  .ndx-systems-row .ndx-system-classification { grid-column: 2; grid-row: 2; text-align: right; }
+  .ndx-systems-row .ndx-system-stage { display: block; grid-column: 1; grid-row: 3; }
+  .ndx-systems-row .ndx-system-action { grid-column: 2; grid-row: 3; text-align: right; }
+  .ndx-systems-row .ndx-system-action, .ndx-systems-row .ndx-system-classification { max-width: 42vw; }
+  .ndx-queue-row > :first-child, .ndx-document-row > :first-child { grid-column: 1 / -1; }
+  .ndx-document-row .ndx-actions { grid-column: 1 / -1; }
+  .ndx-overview-next { align-items: stretch; flex-direction: column; }
+  .ndx-task-row { grid-template-columns: 28px minmax(0, 1fr); gap: 8px 12px; }
+  .ndx-task-row > :nth-child(n+3) { grid-column: 2; }
+  .ndx-task-row .ndx-row-action { justify-content: flex-start; }
+  .ndx-task-row .ndx-task-icon { width: 28px; height: 28px; align-self: start; }
+}

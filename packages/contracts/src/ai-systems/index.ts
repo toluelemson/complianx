@@ -1,5 +1,27 @@
 export type ArtifactStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
 
+export type RequirementAnswer = {
+  key: string;
+  question: string;
+  answer: string;
+};
+
+export type RequirementChange = {
+  catalogueId: string;
+  title: string;
+  article: string;
+  kind: 'ADDED' | 'CHANGED' | 'REMOVED' | 'UNCHANGED';
+  previouslyApproved: boolean;
+  reason: string;
+  answers: Array<RequirementAnswer & { previousAnswer: string }>;
+};
+
+export type AssessmentChanges = {
+  previousClassificationId: string;
+  previousDate: string;
+  requirements: RequirementChange[];
+};
+
 export type UserRef = {
   id: string;
   email: string;
@@ -61,6 +83,7 @@ export type SectionArtifactItem = {
   originalName: string;
   description?: string | null;
   source?: string | null;
+  validFrom?: string | null;
   expiresAt?: string | null;
   externalUrl?: string | null;
   provenanceNote?: string | null;
@@ -124,6 +147,7 @@ export type ProjectWorkflowStageId =
 
 export type ProjectWorkflowAction = {
   stage: ProjectWorkflowStageId;
+  assignee?: UserRef | null;
   category: 'BLOCKED' | 'ACTION_REQUIRED' | 'WAITING';
   title: string;
   detail: string;
@@ -141,6 +165,9 @@ export type ProjectWorkflowAction = {
 export type ProjectWorkflowSummary = {
   projectId: string;
   name: string;
+  owner?: UserRef;
+  intendedUse?: string | null;
+  actions?: ProjectWorkflowAction[];
   workflowStatus: ProjectWorkflowStatus;
   completedStages: ProjectWorkflowStageId[];
   classificationCategory: string | null;
@@ -215,6 +242,9 @@ export type DocumentItem = {
 export type ProjectListItem = {
   id: string;
   name: string;
+  owner?: UserRef;
+  reviewer?: UserRef | null;
+  approver?: UserRef | null;
   industry?: string | null;
   riskLevel?: string | null;
   description?: string | null;
@@ -239,6 +269,7 @@ export type ProjectListItem = {
   updatedAt: string;
   workflowStatus?: ProjectWorkflowStatus;
   workflowSummary?: ProjectWorkflowSummary;
+  workflowVersion?: number;
   viewerRole: 'OWNER' | 'REVIEWER' | 'APPROVER' | 'MEMBER';
   sections: ProjectListSection[];
   documents: Array<

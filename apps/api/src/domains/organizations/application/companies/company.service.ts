@@ -27,11 +27,15 @@ export class CompanyService {
     if (!company) {
       throw new NotFoundException('Company not found');
     }
-    const members = await this.prisma.user.findMany({
-      where: { companies: { some: { companyId } } },
-      orderBy: { createdAt: 'asc' },
-      select: { id: true, email: true, role: true, createdAt: true },
+    const memberships = await this.prisma.userCompany.findMany({
+      where: { companyId },
+      orderBy: { user: { createdAt: 'asc' } },
+      select: {
+        role: true,
+        user: { select: { id: true, email: true, createdAt: true } },
+      },
     });
+    const members = memberships.map(({ user, role }) => ({ ...user, role }));
     return { company, members };
   }
 

@@ -154,7 +154,10 @@ export class AuthService {
     const adminUser = isPowerAdmin
       ? await this.ensurePowerAdmin(user as any)
       : user;
-    await this.enqueueEmailVerification(adminUser);
+    await this.enqueueEmailVerification(
+      adminUser,
+      invitationToken ? undefined : dto.publicResultId,
+    );
     if (invitationToken) {
       await this.invitationsService.markAccepted(invitationToken);
     }
@@ -260,12 +263,12 @@ export class AuthService {
     return { ok: true };
   }
 
-  async resendVerification(email: string) {
+  async resendVerification(email: string, publicResultId?: string) {
     const user = await this.usersService.findByEmail(email);
     if (!user || user.emailVerified) {
       return { ok: true };
     }
-    await this.enqueueEmailVerification(user);
+    await this.enqueueEmailVerification(user, publicResultId);
     return { ok: true };
   }
 
@@ -317,7 +320,7 @@ export class AuthService {
     return randomBytes(32).toString('hex');
   }
 
-  private async enqueueEmailVerification(user: User) {
+  private async enqueueEmailVerification(user: User, publicResultId?: string) {
     const token = this.generateToken();
     const expiresAt = new Date(Date.now() + EMAIL_VERIFICATION_TTL_MS);
     await this.prisma.user.update({
@@ -328,7 +331,15 @@ export class AuthService {
         emailVerified: false,
       },
     });
-    await this.emailService.sendVerificationEmail(user.email, token);
+    if (publicResultId && /^public_[a-f0-9]{20}$/.test(publicResultId)) {
+      await this.emailService.sendVerificationEmail(
+        user.email,
+        token,
+        publicResultId,
+      );
+    } else {
+      await this.emailService.sendVerificationEmail(user.email, token);
+    }
   }
 
   async acceptInvitation(

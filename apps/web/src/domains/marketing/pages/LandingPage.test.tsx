@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import LandingPage from './LandingPage';
@@ -23,10 +23,6 @@ vi.mock('@/domains/marketing/components/FaqSection', () => ({
 
 vi.mock('@/domains/marketing/components/CTASection', () => ({
   CTASection: () => <div>CTA</div>,
-}));
-
-vi.mock('@/domains/marketing/components/Navbar', () => ({
-  Navbar: () => <div>Navbar</div>,
 }));
 
 vi.mock('@/domains/marketing/components/PricingSection', () => ({
@@ -104,7 +100,7 @@ describe('LandingPage modal behavior', () => {
     fireEvent.mouseOut(document, { clientY: 0, relatedTarget: null });
 
     expect(
-      screen.queryByText('Before you go, see the fastest way to start'),
+      screen.queryByText('Get help with your first assessment'),
     ).not.toBeInTheDocument();
   });
 
@@ -113,7 +109,7 @@ describe('LandingPage modal behavior', () => {
     fireEvent.mouseOut(document, { clientY: 0, relatedTarget: null });
 
     expect(
-      screen.getByText('Before you go, see the fastest way to start'),
+      screen.getByText('Get help with your first assessment'),
     ).toBeInTheDocument();
   });
 
@@ -126,10 +122,11 @@ describe('LandingPage modal behavior', () => {
     });
     fireEvent.scroll(window);
 
-    expect(screen.getByText('Start with NeuralDocx')).toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: 'Start with Neuraldocx' })).toBeInTheDocument();
 
     window.localStorage.clear();
     mockMatchMedia(false);
+    Object.defineProperty(window, 'scrollY', { configurable: true, value: 0 });
     Object.defineProperty(window, 'innerWidth', {
       configurable: true,
       value: 390,
@@ -146,14 +143,14 @@ describe('LandingPage modal behavior', () => {
     fireEvent.mouseOut(document, { clientY: 0, relatedTarget: null });
 
     expect(
-      screen.queryByText('Before you go, see the fastest way to start'),
+      screen.queryByText('Get help with your first assessment'),
     ).not.toBeInTheDocument();
   });
 
   it('marks conversion persistence after the primary CTA is clicked', () => {
     renderLandingPage();
     fireEvent.click(screen.getByRole('button', { name: 'Open trial' }));
-    fireEvent.click(screen.getByRole('link', { name: 'Submit your system' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('link', { name: 'Submit your system' }));
 
     expect(
       window.localStorage.getItem('neuraldocx_trial_modal_converted'),
