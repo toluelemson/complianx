@@ -1,0 +1,77 @@
+.ndx-assessment { grid-template-columns: minmax(0, 1.65fr) minmax(320px, 1fr); }
+.ndx-assessment > section:focus { outline: none; }
+.ndx-assessment-block { display: grid; gap: 10px; padding-top: 16px; border-top: 1px solid var(--cx-border); }
+.ndx-assessment .ndx-stack { gap: 18px; }
+.ndx-assessment-block[open] > summary + * { margin-top: 0; }
+.ndx-assessment-block:not([open]) > summary { margin: 0; }
+.ndx-assessment-block[open] > summary { margin-bottom: 12px; }
+.ndx-assessment-block:is(details) { display: block; }
+.ndx-assessment-block summary + * { margin-top: 12px; }
+.ndx-assessment-block details > small, .ndx-assessment-block > summary + * { margin-top: 12px; }
+.ndx-assessment-block summary { font-weight: 580; }
+.ndx-result-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+.ndx-result-facts dt, .ndx-answer-list dt { color: var(--cx-text-secondary); font-size: .8125rem; }
+.ndx-result-facts dd { font-size: 1.25rem; font-weight: 640; margin-top: 4px; letter-spacing: -.025em; }
+.ndx-answer-list, .ndx-reference-list, .ndx-classification-list { display: grid; gap: 12px; }
+.ndx-answer-list > div { display: grid; grid-template-columns: minmax(0,1.15fr) minmax(0,1fr); align-items: start; gap: 12px; }
+.ndx-answer-list dd { font-weight: 540; text-align: right; }
+.ndx-reference-list a { justify-content: space-between; }
+.ndx-assessment-changes { overflow: hidden; border: 1px solid var(--cx-border); border-radius: var(--cx-radius); }
+.ndx-questions { scroll-margin-block-start: 78px; }
+.ndx-save-label { display: inline-flex; gap: 6px; align-items: center; font-size: .8125rem; font-weight: 550; color: var(--cx-success-text); }
+.ndx-question-tabs { gap: 12px 20px; }
+.ndx-question-tabs > button { text-align: left; }
+.ndx-question-tabs > button:disabled { color: var(--cx-text-muted); cursor: default; }
+.ndx-question-fields { display: grid; gap: 24px; min-width: 0; }
+.ndx-question-fields > :not(:first-child) { padding-top: 20px; border-top: 1px solid var(--cx-border); }
+.ndx-question { min-width: 0; }
+.ndx-question-label { font: 590 .9375rem/1.5 var(--cx-font-body); letter-spacing: -.01em; }
+.ndx-question .ndx-required { margin-inline-start: 8px; color: var(--cx-text-secondary); font-size: .75rem; font-weight: 450; }
+.ndx-choice-grid, .ndx-choice-list { display: grid; gap: 8px; margin-top: 12px; }
+.ndx-choice-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ndx-choice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 46px;
+  background: var(--cx-surface);
+  color: var(--cx-text);
+  border: 1px solid var(--cx-border-strong);
+  border-radius: var(--cx-radius);
+  padding: 10px 14px;
+  text-align: left;
+  font: 450 .875rem/1.5 var(--cx-font-body);
+  cursor: pointer;
+}
+button.ndx-choice { justify-content: center; font-weight: 550; }
+.ndx-choice input { flex-shrink: 0; width: 16px; height: 16px; accent-color: var(--cx-brand); }
+.ndx-choice:hover { border-color: var(--cx-text-muted); background: var(--cx-surface-subtle); }
+.ndx-choice:has(input:checked), .ndx-choice[aria-pressed=true] {
+  background: var(--cx-brand-subtle);
+  color: var(--cx-text);
+  border-color: var(--cx-brand);
+  box-shadow: inset 0 0 0 .5px var(--cx-brand);
+}
+.ndx-choice:focus-within { outline: 2px solid var(--ndx-focus); outline-offset: 3px; }
+.ndx-choice:has(input:disabled), .ndx-choice:disabled { cursor: default; }
+.ndx-questions .ndx-field input { font-weight: 400; }
+.ndx-score-row > summary { font-size: 1rem; font-weight: 600; }
+.ndx-score-row > summary small { display: inline-block; margin-left: 12px; font-weight: 450; }
+.ndx-score-row > summary::marker { color: var(--cx-text-secondary); }
+.ndx-trust input[type=file] { min-width: 0; max-width: 100%; }
+.ndx-trust :is(section, aside, div) { min-width: 0; }
+.ndx-trust :is(input, select) { max-width: 100%; }
+
+@media (max-width: 965px) {
+  .ndx-assessment { grid-template-columns: minmax(0,1fr); }
+}
+@media (max-width: 700px) {
+  .ndx-question-fields { gap: 18px; }
+  .ndx-result-facts { gap: 14px; }
+  .ndx-result-facts dd { font-size: 1.075rem; }
+  .ndx-question-tabs { gap: 0 16px; }
+  .ndx-question-tabs > button { min-height: 38px; }
+  .ndx-choice { padding: 12px; }
+  .ndx-questions > .ndx-between:last-child > .hz-button { flex: 1; min-width: 120px; }
+  .ndx-assessment .ndx-between .hz-button { flex: 1 1 170px; }
+}

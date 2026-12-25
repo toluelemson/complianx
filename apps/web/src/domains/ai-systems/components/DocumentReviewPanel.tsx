@@ -113,6 +113,8 @@ export function DocumentReviewPanel({
         queryKey: ['documents', projectId, companyId],
       });
       void client.invalidateQueries({ queryKey: ['projects', companyId] });
+      void client.invalidateQueries({ queryKey: ['package-readiness', projectId, companyId] });
+      void client.invalidateQueries({ queryKey: ['project-workflow-summary', projectId, companyId] });
     },
   });
   const revision = useMutation({

@@ -1,134 +1,30 @@
-// AI systems creation UI.
-import { useEffect } from 'react';
-import { useForm } from 'react-hook-form';
-import { Button } from '@/shared/components/ui/button';
-import { Card, CardContent } from '@/shared/components/ui/card';
-import { Input } from '@/shared/components/ui/input';
+import { Dialog } from '@/shared/components/ui/dialog';
+import { OrganizationContext, SystemProfileForm, type NewProjectFormValues } from './SystemProfileForm';
+import type { getOrganizationProfile } from '../api';
 
-export interface NewProjectFormValues {
-  name: string;
-  industry?: string;
-  description?: string;
-  businessPurpose?: string;
-  intendedUse?: string;
-  intendedUsers?: string;
-  affectedPersons?: string;
-  deploymentGeography?: string;
-  lifecycleStage?: string;
-  responsibleOwner?: string;
-  dueDate?: string;
-}
+export type { NewProjectFormValues } from './SystemProfileForm';
 
 interface NewProjectModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSubmit: (values: NewProjectFormValues) => void;
+  onSubmit: (values: NewProjectFormValues, continueToAssessment: boolean) => void;
   isSubmitting?: boolean;
-  organizationProfile?: {
-    legalName?: string | null;
-    industry?: string | null;
-  };
+  error?: string;
+  owner?: string;
+  organizationProfile?: Awaited<ReturnType<typeof getOrganizationProfile>>;
 }
 
 export function NewProjectModal({
-  isOpen,
-  onClose,
-  onSubmit,
-  isSubmitting,
-  organizationProfile,
+  isOpen, onClose, onSubmit, isSubmitting, organizationProfile, error, owner,
 }: NewProjectModalProps) {
-  const { register, handleSubmit, reset } = useForm<NewProjectFormValues>({
-    defaultValues: {
-      name: '',
-      industry: '',
-      description: '',
-      businessPurpose: '',
-      intendedUse: '',
-      intendedUsers: '',
-      affectedPersons: '',
-      deploymentGeography: '',
-      lifecycleStage: 'UNKNOWN',
-      dueDate: '',
-    },
-  });
-
-  useEffect(() => {
-    if (isOpen && organizationProfile) {
-      reset((current) => ({
-        ...current,
-        industry: current.industry || organizationProfile.industry || '',
-      }));
-    }
-  }, [isOpen, organizationProfile, reset]);
-
   if (!isOpen) return null;
-
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm">
-      <Card className="max-h-[calc(100vh-2rem)] w-full max-w-lg overflow-y-auto rounded-xl border-slate-200 bg-white shadow-2xl">
-        <CardContent className="p-6">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-wide text-sky-700">
-                Step 1 of 2
-              </p>
-              <h2 className="mt-1 text-lg font-semibold tracking-[-0.02em] text-slate-900">
-                Add your AI system
-              </h2>
-            </div>
-            <button
-              onClick={onClose}
-              className="text-slate-500 transition hover:text-slate-900"
-            >
-              ✕
-            </button>
-          </div>
-          <form
-            className="mt-6 space-y-4"
-            onSubmit={handleSubmit((values) => {
-              onSubmit(values);
-              reset();
-            })}
-          >
-            <p className="max-w-md text-sm leading-6 text-slate-500">
-              Start with basic information. Next, we will ask how the system is
-              used to identify what may apply under the EU AI Act.
-            </p>
-            <label
-              htmlFor="new-project-name"
-              className="block text-sm font-medium text-slate-700"
-            >
-              <span className="flex items-center justify-between gap-2">
-                System name
-                <span className="text-xs font-normal text-slate-400">
-                  Required
-                </span>
-              </span>
-              <Input
-                id="new-project-name"
-                {...register('name', { required: true })}
-                className="mt-1"
-              />
-            </label>
-            <p className="text-xs text-slate-500">
-              You can add intended use, owners, and deployment details on the
-              next screen.
-            </p>
-            <div className="mt-6 flex justify-end gap-3">
-              <Button type="button" onClick={onClose} variant="outline">
-                Cancel
-              </Button>
-              <Button
-                type="submit"
-                disabled={isSubmitting}
-                className="bg-[#d40c2e] text-white hover:bg-[#e21236]"
-              >
-                {isSubmitting ? 'Saving...' : 'Continue to EU AI Act questions'}
-              </Button>
-            </div>
-          </form>
-        </CardContent>
-      </Card>
-    </div>
+    <Dialog title="Register an AI system" busy={isSubmitting} className="ndx-dialog-wide" onClose={onClose}>
+      <div className="ndx-split">
+        <SystemProfileForm organization={organizationProfile} busy={isSubmitting} error={error}
+          onCancel={onClose} onSave={onSubmit}/>
+        <OrganizationContext organization={organizationProfile} owner={owner}/>
+      </div>
+    </Dialog>
   );
 }

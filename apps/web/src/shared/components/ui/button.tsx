@@ -4,7 +4,7 @@ import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from '@/shared/utilities/utils';
 
 const buttonVariants = cva(
-  'hz-button inline-flex items-center justify-center whitespace-nowrap focus-visible:outline-none disabled:pointer-events-none',
+  'hz-button inline-flex items-center justify-center',
   {
     variants: {
       variant: {

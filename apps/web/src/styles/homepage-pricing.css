@@ -14,3 +14,28 @@
 .hz-pricing-blueprint__card--featured { border-color: var(--hz-color-brand); box-shadow: 0 0 0 1px var(--hz-color-brand), var(--hz-shadow-card); transform: translateY(var(--hz-featured-offset)); }
 @media (max-width: 992px) { .hz-pricing-blueprint__grid, .hz-pricing-blueprint__grid--services { grid-template-columns: repeat(2, minmax(0, 1fr)); } .hz-pricing-blueprint__card--featured { transform: none; } }
 @media (max-width: 576px) { .hz-marketing-container { width: min(calc(100% - 32px), var(--hz-content-max)); } .hz-marketing-section, .hz-pricing-blueprint { padding: var(--hz-space-mobile-section) 0; } .hz-marketing-hero { padding: 40px 0 48px; } .hz-pricing-blueprint__grid { grid-template-columns: 1fr; } .hz-pricing-blueprint__card { min-height: 0; padding: var(--hz-pricing-card-padding-mobile); } }
+
+/* The public marketing page must not inherit the compact console recipe. */
+.ndx-marketing .hz-button { font-size: var(--hz-font-size-base); font-weight: var(--hz-font-weight-medium); line-height: var(--hz-line-height-default); box-shadow: none; }
+.ndx-marketing .hz-button--sm { font-size: var(--hz-font-size-sm); }
+.ndx-marketing .hz-button--primary:not(:disabled) { box-shadow: var(--hz-shadow-card); }
+.ndx-marketing .ndx-skip:not(:focus) { clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; white-space: nowrap; padding: 0; }
+.ndx-marketing section[id] { scroll-margin-block-start: 76px; }
+@media (max-width: 576px) { .ndx-marketing .hz-marketing-hero h1 { font-size: clamp(2.5rem, 9.5vw, 3.75rem); line-height: 1.05; } }
+
+/* Production did not load embedded fonts; keep that same public typography
+ * while the signed-in workspace retains its bundled Inter/Montserrat fonts. */
+.ndx-marketing {
+  --cx-font-body: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --cx-font-control: var(--cx-font-body);
+  --hz-font-control: var(--cx-font-body);
+  font-family: var(--cx-font-body);
+}
+.ndx-marketing button[aria-label="Toggle navigation menu"] { padding: 0; width: 32px; min-width: 32px; }
+.ndx-marketing button[aria-label="Toggle navigation menu"] svg { flex-shrink: 0; }
+@media (max-width: 576px) {
+  .ndx-marketing [data-landing-navbar] > div:first-child { gap: 8px; padding-inline: 16px; }
+  .ndx-marketing [data-landing-navbar] > div:first-child > div:last-child { gap: 8px; }
+  .ndx-marketing [data-landing-navbar] .hz-button--sm { font-size: .75rem; }
+  .ndx-marketing [data-landing-navbar] a.hz-button--sm { padding-inline: 8px; }
+}

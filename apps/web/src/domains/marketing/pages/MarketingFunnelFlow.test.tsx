@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom/vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import LandingPage from './LandingPage';
@@ -25,10 +25,6 @@ vi.mock('@/domains/marketing/components/FaqSection', () => ({
 
 vi.mock('@/domains/marketing/components/CTASection', () => ({
   CTASection: () => <div>CTA</div>,
-}));
-
-vi.mock('@/domains/marketing/components/Navbar', () => ({
-  Navbar: () => <div>Navbar</div>,
 }));
 
 vi.mock('@/domains/marketing/components/PricingSection', () => ({
@@ -92,7 +88,7 @@ describe('Marketing funnel flow', () => {
     renderFlow();
 
     fireEvent.click(screen.getByRole('button', { name: 'Open trial' }));
-    fireEvent.click(screen.getByRole('link', { name: 'Submit your system' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('link', { name: 'Submit your system' }));
 
     expect(
       await screen.findByText('Share the AI system behind the workflow you just saw'),

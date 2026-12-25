@@ -20,6 +20,19 @@ vi.mock('@/app/layout/AppShell', () => ({
   AppShell: ({ children }: { children: React.ReactNode }) => children,
 }));
 vi.mock('../api', () => ({
+  listDocumentGenerationRuns: vi.fn().mockResolvedValue([]),
+  manageDocumentGenerationRun: vi.fn(),
+  getBillingPlan: vi.fn().mockResolvedValue({ plan: 'PRO', limits: { docs: 10 } }),
+  getBillingUsage: vi.fn().mockResolvedValue({ docsGenerated: 0 }),
+  getDocumentTraceability: vi.fn().mockResolvedValue({ requirements: [], sections: [], evidence: [], decisions: [] }),
+  getGenerationReadiness: vi.fn(),
+  regenerateProjectDocument: vi.fn(),
+  generateProjectDocuments: vi.fn(),
+  downloadProjectDocuments: vi.fn(),
+  submitDocumentReview: vi.fn(),
+  rejectDocument: vi.fn(),
+  compareDocumentVersions: vi.fn(),
+  reviewDocumentClaim: vi.fn(),
   getProjectWorkflowSummary: vi
     .fn()
     .mockResolvedValue({
@@ -28,6 +41,7 @@ vi.mock('../api', () => ({
       verifiedRequirements: 0,
     }),
   getProject: vi.fn().mockResolvedValue({
+    id: 'project',
     name: 'Project',
     sections: [],
     statusEvents: [],
@@ -43,6 +57,8 @@ vi.mock('../api', () => ({
     },
   ]),
   approveDocument: vi.fn().mockResolvedValue({ approvalState: 'APPROVED' }),
+  downloadDocument: vi.fn().mockResolvedValue(new Blob(['%PDF-'])),
+  getPackageReadiness: vi.fn().mockResolvedValue({ ready: true, gaps: [], requirements: [] }),
   downloadCompliancePackage: vi.fn().mockResolvedValue(new Blob(['zip'])),
   listProjectObligations: vi.fn().mockResolvedValue([]),
   createCompliancePackage: vi.fn(),
@@ -119,9 +135,8 @@ describe('Saved package download', () => {
         </MemoryRouter>
       </QueryClientProvider>,
     );
-    fireEvent.click(
-      await screen.findByRole('button', { name: 'Approve document' }),
-    );
+    fireEvent.click(await screen.findByRole('button', { name: /EU AI Act Documentation Package/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve version' }));
     await waitFor(() =>
       expect(approveDocument).toHaveBeenCalledWith('draft-document'),
     );
@@ -169,9 +184,6 @@ describe('Saved package download', () => {
       }),
     ).toBeInTheDocument();
     expect(
-      screen.getByText('A person must check the work first'),
-    ).toBeInTheDocument();
-    expect(
       screen.getByText('Classification requires human review'),
     ).toBeInTheDocument();
     expect(
@@ -182,8 +194,8 @@ describe('Saved package download', () => {
       '/projects/project/review-approval',
     );
     expect(
-      screen.getByRole('link', { name: 'Open requirements' }),
-    ).toHaveAttribute('href', '/projects/project/requirements');
+      screen.getByRole('link', { name: 'Open requirement' }),
+    ).toHaveAttribute('href', '/projects/project/requirements#requirement-obligation-1');
     expect(
       screen.getByRole('link', { name: 'Review documents' }),
     ).toHaveAttribute(

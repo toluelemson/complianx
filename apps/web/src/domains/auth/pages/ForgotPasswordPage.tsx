@@ -1,85 +1,35 @@
-// Auth domain route.
 import { useForm } from 'react-hook-form';
 import { useMutation } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { requestPasswordReset } from '@/domains/auth/api';
-import { useState } from 'react';
-import { SiteHeader } from '@/domains/marketing/components/SiteHeader';
 import { Button } from '@/shared/components/ui/button';
-import { Card, CardContent } from '@/shared/components/ui/card';
 import { Input } from '@/shared/components/ui/input';
-
-interface ForgotPasswordForm {
-  email: string;
-}
+import { apiErrorMessage } from '@/shared/utilities/api-error';
+import { requestPasswordReset } from '../api';
+import { AuthPage, BackToLogin } from '../components/AuthPage';
 
 export default function ForgotPasswordPage() {
-  const { register, handleSubmit } = useForm<ForgotPasswordForm>({
-    defaultValues: { email: '' },
-  });
-  const [message, setMessage] = useState<string | undefined>();
-  const mutation = useMutation({
-    mutationFn: (values: ForgotPasswordForm) =>
-      requestPasswordReset(values),
-    onSuccess: () => {
-      setMessage(
-        'If an account exists for that email, you will receive password reset instructions shortly.',
-      );
-    },
-    onError: (err: any) => {
-      setMessage(
-        err?.response?.data?.message ??
-          'Unable to send reset instructions right now.',
-      );
-    },
-  });
-
+  const { register, handleSubmit } = useForm<{ email: string }>();
+  const request = useMutation({ mutationFn: requestPasswordReset });
+  if (request.isSuccess) {
+    return (
+      <AuthPage title="Check your inbox">
+        <p role="status">If an account exists for that email, you’ll receive a password reset link shortly.</p>
+        <BackToLogin />
+      </AuthPage>
+    );
+  }
   return (
-    <>
-      <SiteHeader />
-      <div className="flex min-h-screen items-center justify-center bg-[radial-gradient(circle_at_top,_rgba(148,163,184,0.08),_transparent_26%),linear-gradient(180deg,_#f8fafc_0%,_#f1f5f9_100%)] px-4">
-        <Card className="w-full max-w-md rounded-[1.75rem] border-slate-200/90 bg-white/95 shadow-[0_35px_100px_-40px_rgba(15,23,42,0.35)]">
-          <CardContent className="p-8">
-            <h1 className="text-2xl font-semibold tracking-[-0.02em] text-slate-900">
-              Forgot your password?
-            </h1>
-            <p className="mt-2 text-sm text-slate-500">
-              Enter the email you used to sign up and we’ll send you a reset
-              link.
-            </p>
-            <form
-              className="mt-8 space-y-5"
-              onSubmit={handleSubmit((values) => mutation.mutate(values))}
-            >
-              <label className="block text-sm font-medium text-slate-700">
-                Email
-                <Input
-                  type="email"
-                  {...register('email', { required: true })}
-                  className="mt-1"
-                />
-              </label>
-              {message && <p className="text-sm text-slate-500">{message}</p>}
-              <Button
-                type="submit"
-                disabled={mutation.isPending}
-                className="w-full bg-primary text-primary-foreground hover:bg-[#e21236]"
-              >
-                {mutation.isPending ? 'Sending...' : 'Send reset link'}
-              </Button>
-            </form>
-            <p className="mt-6 text-center text-sm text-slate-500">
-              Remembered your password?{' '}
-              <Link
-                to="/login"
-                className="font-medium text-slate-700 transition-colors hover:text-slate-950"
-              >
-                Sign in
-              </Link>
-            </p>
-          </CardContent>
-        </Card>
-      </div>
-    </>
+    <AuthPage title="Reset your password">
+      <p>Enter your account email to request a reset link.</p>
+      <form className="ndx-stack" onSubmit={handleSubmit(values => request.mutate(values))}>
+        <label className="ndx-field">
+          Email
+          <Input type="email" autoComplete="email" required {...register('email', { required: true })} />
+        </label>
+        {request.isError && <p role="alert" className="ndx-notice">{apiErrorMessage(request.error, 'Unable to send the reset link.')}</p>}
+        <Button type="submit" disabled={request.isPending}>{request.isPending ? 'Sending…' : 'Send reset link'}</Button>
+      </form>
+      <Link to="/login" className="ndx-link text-center">Back to sign in</Link>
+    </AuthPage>
   );
 }

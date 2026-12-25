@@ -35,7 +35,7 @@ describe('WizardSidebar', () => {
       />,
     );
 
-    expect(screen.getByText('Wizard Progress')).toBeInTheDocument();
-    expect(screen.getByText(STEP_CONFIG[0].title)).toBeInTheDocument();
+    expect(screen.getByRole('progressbar', { name: 'Documentation progress' })).toHaveValue(50);
+    expect(screen.getByRole('button', { name: /System Overview/ })).toHaveAttribute('aria-current', 'step');
   });
 });

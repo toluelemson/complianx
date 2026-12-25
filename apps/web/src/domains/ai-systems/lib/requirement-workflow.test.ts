@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { ObligationEvidenceLink } from '../api';
-import { summarizeRequirementWorkflow } from './requirement-workflow';
+import {
+  supportingEvidence,
+  summarizeRequirementWorkflow,
+} from './requirement-workflow';
 
 const requirement = { status: 'IN_PROGRESS', approvalState: 'DRAFT' };
 
@@ -16,11 +19,41 @@ function artifact(
       citationKey: 'E-1',
       status,
       version: 2,
+      reviewedById: status === 'APPROVED' ? 'reviewer-1' : null,
+      reviewedAt: status === 'APPROVED' ? '2026-01-01T10:00:00Z' : null,
     },
   };
 }
 
 describe('requirement workflow summary', () => {
+  it('requires a current file with a recorded human review or a current approved document', () => {
+    const approved = artifact('APPROVED');
+    const links: ObligationEvidenceLink[] = [
+      {
+        ...approved,
+        artifact: { ...approved.artifact!, expiresAt: '2020-01-01' },
+      },
+      {
+        ...approved,
+        artifact: { ...approved.artifact!, validFrom: '2099-01-01' },
+      },
+      { ...approved, artifact: { ...approved.artifact!, reviewedById: null } },
+      { ...approved, linkType: 'REFERENCE' },
+      {
+        id: 'old',
+        linkType: 'SUPPORTING',
+        document: {
+          id: 'doc-1',
+          type: 'model_card',
+          createdAt: '2026-01-01',
+          lifecycleStatus: 'SUPERSEDED',
+          approvalState: 'APPROVED',
+        },
+      },
+    ];
+    expect(supportingEvidence(links).approvedCount).toBe(0);
+    expect(supportingEvidence([...links, approved]).approvedCount).toBe(1);
+  });
   it('directs a missing-evidence requirement to add proof', () => {
     expect(summarizeRequirementWorkflow(requirement, [])).toEqual({
       evidenceLabel: 'Missing',

@@ -1,20 +1,16 @@
-// AI systems domain route.
-import { useEffect, useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { useMutation } from '@tanstack/react-query';
-import api from '@/platform/api/client';
-import { SiteHeader } from '@/domains/marketing/components/SiteHeader';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
+import { trackMarketingEvent } from '@/platform/analytics/marketing';
+import { submitContactRequest } from '@/domains/marketing/api';
+import { ContactFields } from '@/domains/marketing/components/ContactFields';
+import { PublicPage } from '@/domains/marketing/components/PublicPage';
+import type { SubmitSystemSource } from '@/domains/marketing/lib/submit-system';
 import { Button } from '@/shared/components/ui/button';
-import { Card, CardContent } from '@/shared/components/ui/card';
 import { Input } from '@/shared/components/ui/input';
 import { Select } from '@/shared/components/ui/select';
 import { Textarea } from '@/shared/components/ui/textarea';
-import { useSearchParams } from 'react-router-dom';
-import { trackMarketingEvent } from '@/platform/analytics/marketing';
-import type {
-  SubmitSystemPackageInterest,
-  SubmitSystemSource,
-} from '@/domains/marketing/lib/submit-system';
+import { apiErrorMessage } from '@/shared/utilities/api-error';
 
 interface SubmitSystemFormValues {
   name: string;
@@ -25,282 +21,116 @@ interface SubmitSystemFormValues {
   useCase: string;
   dataUsed: string;
   timeline: string;
+  includeResult: boolean;
 }
 
-const SUBMIT_SYSTEM_CONTEXT: Partial<
-  Record<
-    SubmitSystemSource,
-    {
-      eyebrow: string;
-      title: string;
-      description: string;
-      timelineLabel: string;
-    }
-  >
-> = {
-  checker_result: {
-    eyebrow: 'Recommended next step',
-    title: 'Turn this compliance result into a scoped delivery',
-    description:
-      'We will use your checker result as context and match you to the right documentation package, delivery window, and support path.',
-    timelineLabel: 'Best first response: 48 hours',
-  },
-  checker_skip: {
-    eyebrow: 'Direct intake',
-    title: 'Skip the checker and send the system directly',
-    description:
-      'Share your system details and we will recommend the right package and next step.',
-    timelineLabel: 'Best first response: 48 hours',
-  },
-  pricing_enterprise: {
-    eyebrow: 'Enterprise intake',
-    title: 'Tell us about the regulated AI program',
-    description:
-      'Share the system details and delivery constraints so we can scope an enterprise workstream, governance alignment, and review path.',
-    timelineLabel: 'Best first response: same business day',
-  },
-  pricing_professional: {
-    eyebrow: 'Professional package intake',
-    title: 'Start classification',
-    description:
-      'Share the details we need to scope your review and documentation package.',
-    timelineLabel: 'We respond within 48 hours',
-  },
-  trial_modal_exit: {
-    eyebrow: 'Fastest next step',
-    title: 'Share the system and we will scope the first pack',
-    description:
-      'You do not need to adopt a platform first. Submit the system details and we will map the right package, timing, and next actions.',
-    timelineLabel: 'Best first response: 48 hours',
-  },
-  trial_modal_scroll: {
-    eyebrow: 'Ready to move forward?',
-    title: 'Tell us about the system you want documented',
-    description:
-      'Use this short intake to start the documentation workstream without a long implementation step.',
-    timelineLabel: 'Best first response: 48 hours',
-  },
-  trial_modal_video: {
-    eyebrow: 'From the walkthrough',
-    title: 'Share the AI system behind the workflow you just saw',
-    description:
-      'If the walkthrough looked close to your use case, send the system details and we will scope the first documentation pack for you.',
-    timelineLabel: 'Best first response: 48 hours',
-  },
+const titles: Partial<Record<SubmitSystemSource, string>> = {
+  checker_result: 'Request help with your assessment',
+  pricing_enterprise: 'Tell us about your AI program',
+  pricing_professional: 'Request Pro workspace access',
+  trial_modal_video: 'Share the AI system behind the workflow you just saw',
+  done_for_you: 'Request assisted setup',
 };
+const packages = [
+  { key: 'not_sure', label: 'Not sure yet' },
+  { key: 'starter', label: 'Starter' },
+  { key: 'professional', label: 'Professional' },
+  { key: 'enterprise', label: 'Enterprise' },
+];
 
 export default function SubmitSystemPage() {
-  const [statusMessage, setStatusMessage] = useState<string | undefined>();
-  const [searchParams] = useSearchParams();
-  const source =
-    (searchParams.get('source') as SubmitSystemSource | null) ?? undefined;
-  const packageFromQuery =
-    (searchParams.get('package') as SubmitSystemPackageInterest | null) ??
-    undefined;
-  const pageContext = useMemo(
-    () =>
-      (source && SUBMIT_SYSTEM_CONTEXT[source]) ?? {
-        eyebrow: 'Submit your system',
-        title: 'Tell us about your AI system',
-        description:
-          'Share the key details and we will match you to the right service package, delivery window, and quote.',
-        timelineLabel: 'Best first response: 48 hours',
-      },
-    [source],
-  );
-  const { register, handleSubmit, reset } = useForm<SubmitSystemFormValues>({
-    defaultValues: {
-      name: '',
-      email: '',
-      company: '',
-      aiSystemName: '',
-      packageInterest: packageFromQuery ?? 'not_sure',
-      useCase: '',
-      dataUsed: '',
-      timeline: 'flexible',
+  const [params] = useSearchParams();
+  const { state } = useLocation();
+  const source = params.get('source') as SubmitSystemSource | null;
+  const title = source && Object.hasOwn(titles, source) ? titles[source] : 'Tell us about your AI system';
+  const packageInterest = packages.find(item => item.key === params.get('package'))?.key;
+  const resultId = source === 'checker_result' && typeof state?.resultId === 'string' && /^public_[\w-]{1,60}$/.test(state.resultId)
+    ? state.resultId : undefined;
+  const returnTo = resultId ? `/eu-ai-act-checker/results/${resultId}` : '/';
+
+  const { register, handleSubmit } = useForm<SubmitSystemFormValues>({
+    defaultValues: { packageInterest: packageInterest ?? 'not_sure', timeline: 'flexible', includeResult: Boolean(resultId) },
+  });
+  const request = useMutation({
+    mutationFn: (values: SubmitSystemFormValues) => {
+      trackMarketingEvent('marketing_submit_form_submitted', { package_interest: values.packageInterest, source: source ?? 'direct' });
+      return submitContactRequest({
+        name: values.name,
+        email: values.email,
+        company: values.company,
+        message: [
+          'Submit your system request',
+          `Lead source: ${source?.slice(0, 40) || 'direct'}`,
+          `Package interest: ${values.packageInterest}`,
+          `AI system name: ${values.aiSystemName}`,
+          `Use case / product flow: ${values.useCase}`,
+          `Data used: ${values.dataUsed}`,
+          `Desired timeline: ${values.timeline}`,
+          ...(resultId && values.includeResult ? [`Checker result: ${new URL(returnTo, window.location.origin).href}`] : []),
+        ].join('\n'),
+      });
     },
   });
 
-  const mutation = useMutation({
-    mutationFn: (values: SubmitSystemFormValues) =>
-      api
-        .post('/contact', {
-          name: values.name,
-          email: values.email,
-          company: values.company,
-          message: [
-            'Submit your system request',
-            '',
-            `Lead source: ${source ?? 'direct'}`,
-            `Package interest: ${values.packageInterest}`,
-            `AI system name: ${values.aiSystemName}`,
-            `Use case / product flow: ${values.useCase}`,
-            `Data used: ${values.dataUsed}`,
-            `Desired timeline: ${values.timeline}`,
-          ].join('\n'),
-        })
-        .then((res) => res.data),
-    onSuccess: () => {
-      setStatusMessage(
-        "Thanks. We've received your system and will get back to you shortly.",
-      );
-      reset();
-    },
-    onError: (err: any) => {
-      setStatusMessage(
-        err?.response?.data?.message ??
-          'Unable to submit your system right now. Please try again later.',
-      );
-    },
-  });
-
-  useEffect(() => {
-    reset((currentValues) => ({
-      ...currentValues,
-      packageInterest: packageFromQuery ?? currentValues.packageInterest,
-    }));
-  }, [packageFromQuery, reset]);
-
-  useEffect(() => {
-    trackMarketingEvent('marketing_submit_page_viewed', {
-      package_interest: packageFromQuery ?? null,
-      source: source ?? 'direct',
-    });
-  }, [packageFromQuery, source]);
-
+  if (request.isSuccess) {
+    return (
+      <PublicPage className="ndx-narrow">
+        <section className="ndx-stack ndx-surface ndx-pad">
+          <h1>Request received</h1>
+          <p role="status">Our team will follow up by email about your system and the scope of work.</p>
+          <Link className="ndx-link self-start" to={returnTo}>{resultId ? 'Return to your result' : 'Return home'}</Link>
+        </section>
+      </PublicPage>
+    );
+  }
   return (
-    <>
-      <SiteHeader />
-      <div className="min-h-screen bg-[radial-gradient(circle_at_top,_rgba(148,163,184,0.08),_transparent_26%),linear-gradient(180deg,_#f8fafc_0%,_#f1f5f9_100%)] px-4 py-12 sm:px-6 lg:px-8">
-        <div className="mx-auto max-w-4xl">
-          <div className="text-center">
-            <h1 className="text-4xl font-semibold tracking-tight text-slate-950 sm:text-5xl">
-              {pageContext.title}
-            </h1>
-            <p className="mx-auto mt-5 max-w-2xl text-base leading-7 text-slate-500">
-              {pageContext.description}
-            </p>
-          </div>
-
-          <Card className="mt-10 rounded-[1.75rem] border-slate-200/90 bg-white/95 shadow-[0_35px_100px_-40px_rgba(15,23,42,0.2)]">
-            <CardContent className="p-8 sm:p-10">
-              <form
-                className="space-y-5"
-                onSubmit={handleSubmit((values) => {
-                  trackMarketingEvent('marketing_submit_form_submitted', {
-                    package_interest: values.packageInterest,
-                    source: source ?? 'direct',
-                  });
-                  mutation.mutate(values);
-                })}
-              >
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <label className="block text-sm font-medium text-slate-700">
-                    Name
-                    <Input
-                      type="text"
-                      {...register('name', { required: true })}
-                      className="mt-2"
-                    />
-                  </label>
-                  <label className="block text-sm font-medium text-slate-700">
-                    Email
-                    <Input
-                      type="email"
-                      {...register('email', { required: true })}
-                      className="mt-2"
-                    />
-                  </label>
-                </div>
-
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <label className="block text-sm font-medium text-slate-700">
-                    Company
-                    <Input
-                      type="text"
-                      {...register('company')}
-                      className="mt-2"
-                    />
-                  </label>
-                  <label className="block text-sm font-medium text-slate-700">
-                    AI system name
-                    <Input
-                      type="text"
-                      {...register('aiSystemName', { required: true })}
-                      className="mt-2"
-                    />
-                  </label>
-                </div>
-
-                <label className="block text-sm font-medium text-slate-700">
-                  Use case / product flow
-                  <Textarea
-                    rows={4}
-                    {...register('useCase', { required: true })}
-                    className="mt-2 min-h-[140px]"
-                    placeholder="What does the system do and how is it used?"
-                  />
-                </label>
-
-                <label className="block text-sm font-medium text-slate-700">
-                  Data used
-                  <Textarea
-                    rows={4}
-                    {...register('dataUsed', { required: true })}
-                    className="mt-2 min-h-[140px]"
-                    placeholder="What data sources or inputs does the system rely on?"
-                  />
-                </label>
-
-                <section className="rounded-xl border border-slate-200 px-4 py-3">
-                  <h2 className="text-sm font-medium text-slate-700">
-                    Add package or delivery preferences (optional)
-                  </h2>
-                  <div className="mt-4 grid gap-4 sm:grid-cols-2">
-                    <label className="block text-sm font-medium text-slate-700">
-                      Package interest
-                      <Select
-                        {...register('packageInterest', { required: true })}
-                        className="mt-2"
-                      >
-                        <option value="not_sure">Not sure yet</option>
-                        <option value="starter">Starter</option>
-                        <option value="professional">Professional</option>
-                        <option value="enterprise">Enterprise</option>
-                      </Select>
-                    </label>
-                    <label className="block text-sm font-medium text-slate-700">
-                      Delivery target
-                      <Select
-                        {...register('timeline', { required: true })}
-                        className="mt-2"
-                      >
-                        <option value="flexible">Flexible</option>
-                        <option value="24_hours">24 hours</option>
-                        <option value="48_hours">48 hours</option>
-                        <option value="72_hours">72 hours</option>
-                        <option value="this_week">This week</option>
-                      </Select>
-                    </label>
-                  </div>
-                </section>
-
-                <Button
-                  type="submit"
-                  disabled={mutation.isPending}
-                  className="rounded-full bg-slate-950 px-6 text-white hover:bg-black"
-                >
-                  {mutation.isPending ? 'Submitting...' : 'Get my quote'}
-                </Button>
-
-                {statusMessage ? (
-                  <p className="text-sm text-slate-500">{statusMessage}</p>
-                ) : null}
-              </form>
-            </CardContent>
-          </Card>
+    <PublicPage className="ndx-narrow">
+      <form className="ndx-surface ndx-pad ndx-stack" onSubmit={handleSubmit(values => request.mutate(values))}>
+        <h1>{title}</h1>
+        <p>Share your system details for a quote and a proposed delivery schedule.</p>
+        <div className="ndx-form-grid">
+          <ContactFields name={register('name')} email={register('email')} company={register('company')} />
+          <label className="ndx-field">
+            AI system name
+            <Input required maxLength={120} {...register('aiSystemName')} />
+          </label>
+          <label className="ndx-field ndx-wide">
+            Intended use
+            <Textarea required maxLength={700} rows={3} placeholder="What does the system do and who uses it?" {...register('useCase')} />
+          </label>
+          <label className="ndx-field ndx-wide">
+            Data sources
+            <Textarea required maxLength={700} rows={3} placeholder="Which inputs does the system rely on?" {...register('dataUsed')} />
+          </label>
+          <label className="ndx-field">
+            Package
+            <Select {...register('packageInterest')}>
+              {packages.map(item => <option value={item.key} key={item.key}>{item.label}</option>)}
+            </Select>
+          </label>
+          <label className="ndx-field">
+            Delivery target
+            <Select {...register('timeline')}>
+              <option value="flexible">Flexible</option>
+              <option value="24_hours">24 hours</option>
+              <option value="48_hours">48 hours</option>
+              <option value="72_hours">72 hours</option>
+              <option value="this_week">This week</option>
+            </Select>
+          </label>
         </div>
-      </div>
-    </>
+        {resultId && (
+          <label className="flex items-center gap-2">
+            <input type="checkbox" {...register('includeResult')} />
+            Include a link to my EU AI Act checker result
+          </label>
+        )}
+        {request.isError && <p className="ndx-notice" role="alert">{apiErrorMessage(request.error, 'Unable to submit your system. Try again.')}</p>}
+        <div className="ndx-actions">
+          <Button asChild variant="outline"><Link to={returnTo}>Cancel</Link></Button>
+          <Button type="submit" disabled={request.isPending}>{request.isPending ? 'Submitting…' : 'Get my quote'}</Button>
+        </div>
+      </form>
+    </PublicPage>
   );
 }

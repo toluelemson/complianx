@@ -8,7 +8,7 @@ import {
 } from './MarketingTrackedLinks';
 import { MARKETING_NAV_LINKS } from '../lib/navigation';
 
-export function Navbar() {
+export function Navbar({ fromLanding = true }: { fromLanding?: boolean }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const closeMobileMenu = () => setMobileMenuOpen(false);
 
@@ -40,9 +40,9 @@ export function Navbar() {
           iconClassName={logoShellClassName}
         />
 
-        <nav className="hidden items-center gap-6 lg:flex">
+        <nav className="hidden items-center gap-6 lg:flex" aria-label="Main">
           {MARKETING_NAV_LINKS.map((link) => (
-            <a key={link.label} href={link.href} className={navLinkClassName}>
+            <a key={link.label} href={fromLanding ? link.href : `/${link.href}`} className={navLinkClassName}>
               {link.label}
             </a>
           ))}
@@ -112,7 +112,7 @@ export function Navbar() {
             {MARKETING_NAV_LINKS.map((link) => (
               <a
                 key={link.label}
-                href={link.href}
+                href={fromLanding ? link.href : `/${link.href}`}
                 onClick={closeMobileMenu}
                 className={mobileLinkClassName}
               >

@@ -9,8 +9,10 @@ import {
   ForbiddenException,
   BadRequestException,
   ConflictException,
+  NotFoundException,
 } from '@nestjs/common';
 import { AssessmentsService } from '../../src/domains/assessments/application/classification/assessments.service';
+import { SectionsService } from '../../src/domains/assessments/application/sections/sections.service';
 import { ProjectsService } from '../../src/domains/ai-systems/application/projects/projects.service';
 import { AuditService } from '../../src/domains/audit/application/audit.service';
 import { ReadinessReportService } from '../../src/domains/reporting/application/readiness-report/readiness-report.service';
@@ -333,6 +335,54 @@ describe('PostgreSQL compliance workflows', () => {
       await prisma.finding.count({ where: { projectId: f.project.id } }),
     ).toBe(0);
   });
+  it('exposes project evidence links and lets an authorized editor link a finding to a current requirement', async () => {
+    const f = await fixture();
+    const other = await fixture();
+    const requirements = await assessments.listObligations(
+      f.project.id,
+      f.owner.id,
+      f.company.id,
+    );
+    expect(requirements).toHaveLength(1);
+    expect(requirements[0].evidence).toEqual([
+      {
+        id: f.evidence.id,
+        artifactId: f.artifact.id,
+        documentId: null,
+        linkType: f.evidence.linkType,
+      },
+    ]);
+    const finding = await assessments.createFinding(
+      f.project.id,
+      f.owner.id,
+      f.company.id,
+      {
+        source: 'MANUAL_REVIEW',
+        severity: 'MEDIUM',
+        description: 'Missing test',
+      },
+    );
+    const link = (userId: string, obligationId: string) =>
+      assessments.updateFinding(
+        f.project.id,
+        finding.id,
+        userId,
+        f.company.id,
+        { obligationId },
+      );
+    await expect(link(f.member.id, f.obligation.id)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    await expect(link(f.owner.id, other.obligation.id)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    await expect(link(f.owner.id, f.obligation.id)).resolves.toMatchObject({
+      obligationId: f.obligation.id,
+    });
+    await expect(link(f.owner.id, other.obligation.id)).rejects.toBeInstanceOf(
+      ConflictException,
+    );
+  });
   it('rolls back the primary record if its required audit fails', async () => {
     const f = await fixture();
     const brokenAudit = {
@@ -443,6 +493,21 @@ describe('PostgreSQL compliance workflows', () => {
   });
   it('creates complete packages, blocks regressions, and preserves file bytes and applicability snapshots', async () => {
     const f = await fixture();
+    await expect(
+      reports.getPackageReadiness(f.project.id, f.owner.id, f.company.id),
+    ).resolves.toMatchObject({ ready: true, gaps: [] });
+    await expect(
+      reports.getPackageReadiness(
+        f.project.id,
+        f.outsider.id,
+        f.otherCompany.id,
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(
+      await prisma.compliancePackage.count({
+        where: { projectId: f.project.id },
+      }),
+    ).toBe(0);
     const first = await reports.createPackage(
       f.project.id,
       f.owner.id,
@@ -901,6 +966,315 @@ describe('PostgreSQL compliance workflows', () => {
       await prisma.finding.count({ where: { projectId: f.project.id } }),
     ).toBe(1);
   });
+  it('keeps unaffected approvals and scores when a loan system changes its disclosure', async () => {
+    const f = await fixture();
+    const projectId = f.project.id;
+    const owner = f.owner.id;
+    const company = f.company.id;
+    const reviewer = f.reviewer.id;
+    const evidence = new ObligationEvidenceService(prisma as never, projects);
+    const answers = {
+      is_ai_system: true,
+      used_in_eu: true,
+      company_role: 'provider',
+      intended_use: 'Assess loan applications',
+      affected_persons: 'Applicants',
+      transparency_triggers: ['chatbot_interaction'],
+    };
+    const draft = await prisma.assessment.create({
+      data: {
+        projectId,
+        packVersionId: f.pack.id,
+        createdById: owner,
+        answers,
+      },
+    });
+    const first = await assessments.classify(
+      draft.id,
+      owner,
+      company,
+      projectId,
+    );
+    const rows = await assessments.listObligations(projectId, owner, company);
+    expect(rows).toHaveLength(2);
+    const provider = rows.find(
+      (row) => row.obligation.key === 'provider-governance',
+    )!;
+    const notice = rows.find(
+      (row) => row.obligation.key === 'transparency-notice',
+    )!;
+    expect(notice.answers).toEqual([
+      expect.objectContaining({
+        key: 'transparency_triggers',
+        answer: 'chatbot interaction',
+      }),
+    ]);
+    for (const row of [provider, notice]) {
+      await evidence.link(projectId, row.id, owner, company, {
+        artifactId: f.artifact.id,
+      });
+      await assessments.updateObligation(projectId, row.id, owner, company, {
+        ownerId: owner,
+        approvalState: 'READY_FOR_REVIEW',
+        status: 'UNDER_REVIEW',
+      });
+      await assessments.updateObligation(projectId, row.id, reviewer, company, {
+        approvalState: 'APPROVED',
+        status: 'COMPLETE',
+      });
+    }
+    await assessments.updateScoring(draft.id, owner, company, {
+      rows: rows.map((row) => ({
+        obligationId: row.id,
+        state: 'SATISFIED',
+        score: 90,
+        rationale: 'Checked',
+      })),
+    });
+    await assessments.updateAnswers(draft.id, owner, company, {
+      ...answers,
+      transparency_triggers: ['synthetic_content'],
+    });
+    const saved = await assessments.getLatestProjectClassification(
+      projectId,
+      owner,
+      company,
+    );
+    expect(saved).toMatchObject({
+      id: first.id,
+      draft: {
+        id: draft.id,
+        answers: { transparency_triggers: ['synthetic_content'] },
+      },
+    });
+    await expect(
+      assessments.reviewClassification(projectId, first.id, reviewer, company, {
+        status: 'REVIEWED',
+      }),
+    ).rejects.toThrow('Finish the draft');
+
+    const updated = await assessments.classify(draft.id, owner, company);
+    expect(updated.resultSnapshot).toMatchObject({
+      requirementChanges: {
+        previousClassificationId: first.id,
+        requirements: expect.arrayContaining([
+          expect.objectContaining({
+            catalogueId: provider.obligation.catalogueId,
+            kind: 'UNCHANGED',
+            previouslyApproved: true,
+            answers: [],
+          }),
+          expect.objectContaining({
+            catalogueId: notice.obligation.catalogueId,
+            kind: 'CHANGED',
+            previouslyApproved: true,
+            answers: [
+              expect.objectContaining({
+                key: 'transparency_triggers',
+                previousAnswer: 'chatbot interaction',
+                answer: 'synthetic content',
+              }),
+            ],
+          }),
+        ]),
+      },
+    });
+    expect(
+      await assessments.listObligations(projectId, owner, company),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: provider.id,
+          ownerId: owner,
+          approvalState: 'APPROVED',
+          status: 'COMPLETE',
+        }),
+        expect.objectContaining({
+          id: notice.id,
+          ownerId: owner,
+          approvalState: 'READY_FOR_REVIEW',
+          status: 'UNDER_REVIEW',
+          change: expect.objectContaining({
+            kind: 'CHANGED',
+            previouslyApproved: true,
+          }),
+        }),
+      ]),
+    );
+    expect(
+      (await assessments.getWorkspace(projectId, owner, company))
+        ?.requirementRows,
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          obligationId: provider.id,
+          score: 90,
+          rationale: 'Checked',
+        }),
+        expect.objectContaining({
+          obligationId: notice.id,
+          score: null,
+          rationale: null,
+        }),
+      ]),
+    );
+    expect(
+      await evidence.list(projectId, notice.id, reviewer, company),
+    ).toMatchObject([
+      { artifact: { id: f.artifact.id, reviewedById: reviewer } },
+    ]);
+    await expect(
+      assessments.updateObligation(projectId, notice.id, owner, company, {
+        status: 'COMPLETE',
+        approvalState: 'APPROVED',
+      }),
+    ).rejects.toThrow(ForbiddenException);
+    await expect(
+      assessments.updateObligation(projectId, notice.id, reviewer, company, {
+        status: 'COMPLETE',
+        approvalState: 'APPROVED',
+        expectedClassificationId: first.id,
+      }),
+    ).rejects.toThrow('This assessment changed');
+    await assessments.updateObligation(
+      projectId,
+      notice.id,
+      reviewer,
+      company,
+      {
+        expectedClassificationId: updated.id,
+        status: 'COMPLETE',
+        approvalState: 'APPROVED',
+      },
+    );
+    await assessments.updateAnswers(draft.id, owner, company, {
+      ...answers,
+      transparency_triggers: [],
+    });
+    const removed = await assessments.classify(draft.id, owner, company);
+    expect(removed.resultSnapshot).toMatchObject({
+      requirementChanges: {
+        requirements: expect.arrayContaining([
+          expect.objectContaining({
+            catalogueId: notice.obligation.catalogueId,
+            kind: 'REMOVED',
+            previouslyApproved: true,
+          }),
+        ]),
+      },
+    });
+    expect(
+      await assessments.listObligations(projectId, owner, company),
+    ).toMatchObject([{ id: provider.id }]);
+    await expect(
+      evidence.link(projectId, notice.id, owner, company, {
+        documentId: f.document.id,
+      }),
+    ).rejects.toThrow('previous assessment');
+    await assessments.updateAnswers(draft.id, owner, company, answers);
+    const restored = await assessments.classify(draft.id, owner, company);
+    expect(restored.resultSnapshot).toMatchObject({
+      requirementChanges: {
+        requirements: expect.arrayContaining([
+          expect.objectContaining({
+            catalogueId: notice.obligation.catalogueId,
+            kind: 'ADDED',
+          }),
+        ]),
+      },
+    });
+    expect(
+      await assessments.listObligations(projectId, owner, company),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: notice.id,
+          approvalState: 'READY_FOR_REVIEW',
+        }),
+      ]),
+    );
+    expect(
+      (
+        await prisma.classificationResult.findUniqueOrThrow({
+          where: { id: first.id },
+        })
+      ).inputFacts,
+    ).toEqual(answers);
+  });
+
+  it('prepares an upload section once and preserves content saved in another tab', async () => {
+    const f = await fixture();
+    const sections = new SectionsService(
+      prisma as never,
+      projects,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    const ensure = () =>
+      sections.save(f.project.id, f.owner.id, f.company.id, {
+        name: 'system_overview',
+        content: {},
+        createIfMissing: true,
+      });
+    const [first, second] = await Promise.all([ensure(), ensure()]);
+    expect(second.id).toBe(first.id);
+    await prisma.section.update({
+      where: { id: first.id },
+      data: { content: { purpose: 'Loan applications' } },
+    });
+    await expect(ensure()).resolves.toMatchObject({
+      id: first.id,
+      content: { purpose: 'Loan applications' },
+    });
+    await expect(
+      sections.save(f.project.id, f.member.id, f.company.id, {
+        name: 'system_overview',
+        content: {},
+        createIfMissing: true,
+      }),
+    ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('scopes assessment answers and evidence mutations to the project and its assigned team', async () => {
+    const f = await fixture();
+    const evidence = new ObligationEvidenceService(prisma as never, projects);
+    await expect(
+      assessments.listAnswers(
+        f.assessment.id,
+        f.owner.id,
+        f.company.id,
+        f.otherProject.id,
+      ),
+    ).rejects.toThrow('Assessment not found');
+    await expect(
+      evidence.link(f.project.id, f.obligation.id, f.member.id, f.company.id, {
+        documentId: f.document.id,
+      }),
+    ).rejects.toThrow(ForbiddenException);
+    await expect(
+      evidence.unlink(
+        f.project.id,
+        f.obligation.id,
+        f.evidence.id,
+        f.member.id,
+        f.company.id,
+      ),
+    ).rejects.toThrow(ForbiddenException);
+    await expect(
+      evidence.list(
+        f.project.id,
+        f.obligation.id,
+        f.outsider.id,
+        f.otherCompany.id,
+      ),
+    ).rejects.toThrow();
+    await expect(
+      evidence.list(f.project.id, f.obligation.id, f.member.id, f.company.id),
+    ).resolves.toMatchObject([{ id: f.evidence.id }]);
+  });
+
   it('does not republish published packs or mutate their regulatory definitions during classification', async () => {
     const f = await fixture();
     await expect(

@@ -85,7 +85,7 @@ describe('Project workflow overview', () => {
       }),
     ).toBeVisible();
     expect(
-      screen.getByRole('link', { name: 'Upload evidence →' }),
+      screen.getByRole('link', { name: 'Upload evidence' }),
     ).toHaveAttribute(
       'href',
       '/projects/project-1/evidence#requirement-requirement-1',

@@ -50,6 +50,7 @@ export function StoryProviders({
           token: 'storybook-token',
           activeCompanyId: user.companyId ?? 'company-1',
           setActiveCompany: () => undefined,
+          updateUser: () => undefined,
           initializing: false,
           login,
           logout,

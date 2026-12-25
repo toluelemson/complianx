@@ -17,7 +17,7 @@ import { ProjectReviewControls } from './ProjectReviewControls';
 
 vi.mock('@/app/providers/AuthContext', () => ({
   useAuth: () => ({
-    user: { id: 'qa-admin', role: 'ADMIN' },
+    user: { id: 'qa-admin', role: 'ADMIN', companies: [{companyId: 'qa-company', role: 'ADMIN'}] },
     activeCompanyId: 'qa-company',
   }),
 }));
@@ -89,6 +89,7 @@ describe('ProjectReviewControls', () => {
     expect(
       await screen.findByRole('button', { name: 'Approve project' }),
     ).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: /Evidence.*Needs approval/ }));
     fireEvent.click(
       screen.getByRole('button', { name: 'Start section review' }),
     );

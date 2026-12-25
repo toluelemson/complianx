@@ -23,6 +23,7 @@ test('Mia adds a file and leaves a note for her team', async ({ page }) => {
   await logIn(page);
   await page.goto('/projects/e2e-project/evidence');
 
+  await page.getByRole('button', { name: 'Upload evidence' }).click();
   const fileInput = page.locator('input[type="file"]');
   await expect(fileInput).toBeEnabled();
   const fileName = `evaluation-summary-${Date.now()}.txt`;
@@ -32,8 +33,11 @@ test('Mia adds a file and leaves a note for her team', async ({ page }) => {
     mimeType: 'text/plain',
     buffer: Buffer.from('E2E evaluation evidence.'),
   });
-  await page.getByRole('button', { name: 'Upload evidence' }).click();
+  await page.getByRole('button', { name: 'Upload file' }).click();
   await expect(page.getByRole('heading', { name: fileName })).toBeVisible();
+  await page.getByRole('button', { name: 'Preview ' + fileName }).click();
+  await expect(page.getByText('E2E evaluation evidence.')).toBeVisible();
+  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
 
   await page.goto('/projects/e2e-project/messages');
   await page.getByPlaceholder('Ask a question or leave a note…').fill(note);

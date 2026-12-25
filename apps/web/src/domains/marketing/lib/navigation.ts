@@ -6,7 +6,10 @@ export const MARKETING_NAV_LINKS = [
   { label: 'Pricing', href: '#pricing' },
 ] as const;
 
-export const MARKETING_SITE_NAV_LINKS = MARKETING_NAV_LINKS.map((link) => ({
-  ...link,
-  href: `/${link.href}`,
-}));
+export const MARKETING_SITE_NAV_LINKS = [
+  { label: 'EU AI Act checker', href: '/eu-ai-act-checker' },
+  { label: 'Loan example', href: '/demo/loan-approval-ai' },
+  { label: 'Report demo', href: '/demo/eu-ai-act-report' },
+  { label: 'Pricing', href: '/pricing' },
+  { label: 'Contact', href: '/contact' },
+] as const;

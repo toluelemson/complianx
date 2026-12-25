@@ -1,0 +1,16 @@
+.ndx-trace-title { font-size: 1.125rem; }
+.ndx-trace-graph { display: grid; grid-template-columns: minmax(0, 1fr) repeat(4, 18px minmax(0, 1fr)); gap: 8px; }
+.ndx-trace-arrow { align-self: center; justify-self: center; font-size: 1.125rem; color: var(--cx-text-secondary); }
+.ndx-trace-mapping { grid-template-columns: minmax(240px,1fr) minmax(0,1.8fr); }
+.ndx-trace-mapping .ndx-row { grid-template-columns: minmax(0,1fr) 16px; }
+.ndx-trace :is(input,textarea,select):not([type=checkbox]) { min-height: var(--cx-control); min-width: 0; border-radius: var(--cx-radius); border-color: var(--cx-border-strong); }
+.ndx-trace :is(form, fieldset, section, article) { min-width: 0; }
+.ndx-trace .ndx-tabs > button { padding-inline: 2px; }
+.ndx-trace .ndx-surface .rounded-full { border-radius: var(--cx-radius-sm); }
+.ndx-trace .ndx-surface :is(.text-xs,[class~="text-[11px]"]) { font-size: .8125rem; letter-spacing: 0; text-transform: none; }
+@media (max-width: 965px) {
+  .ndx-trace-mapping { grid-template-columns: minmax(0,1fr); }
+  .ndx-trace-graph { grid-template-columns: minmax(0,1fr); }
+  .ndx-trace-arrow { transform: rotate(90deg); }
+  .ndx-trace-mapping nav { max-height: 240px; overflow-y: auto; }
+}

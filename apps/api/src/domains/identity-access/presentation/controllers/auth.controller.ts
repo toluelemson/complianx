@@ -41,7 +41,7 @@ export class AuthController {
 
   @Post('resend-verification')
   resendVerification(@Body() dto: ResendVerificationDto) {
-    return this.authService.resendVerification(dto.email);
+    return this.authService.resendVerification(dto.email, dto.publicResultId);
   }
 
   @Post('request-password-reset')

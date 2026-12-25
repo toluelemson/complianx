@@ -1,549 +1,217 @@
-// AI systems domain route.
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
+import { ArrowRight, BriefcaseBusiness, Ellipsis, Plus, Search } from 'lucide-react';
 import toast from 'react-hot-toast';
+import type { ProjectListItem } from '@complianx/contracts/ai-systems';
 import { AppShell } from '@/app/layout/AppShell';
-import type { NewProjectFormValues } from '../components/NewProjectModal';
-import { NewProjectModal } from '../components/NewProjectModal';
-import { CloneProjectModal } from '../components/CloneProjectModal';
-import {
-  cloneProject,
-  createProject,
-  listProjects,
-  getOrganizationProfile,
-} from '@/domains/ai-systems/api';
-import type {
-  ProjectListItem,
-  ProjectWorkflowAction,
-} from '@complianx/contracts/ai-systems';
-import { TRACKABLE_STEP_COUNT } from '@/domains/ai-systems/constants/steps';
-import { DOCUMENT_LABELS } from '@/domains/ai-systems/constants/documents';
+import { WorkspaceLink } from '@/app/layout/WorkspaceLink';
+import { useListFilters, useListScroll } from '@/app/layout/useWorkspaceOrigin';
 import { useAuth } from '@/app/providers/AuthContext';
 import { trackMarketingEvent } from '@/platform/analytics/marketing';
+import { Button } from '@/shared/components/ui/button';
+import { Dialog } from '@/shared/components/ui/dialog';
+import { Menu } from '@/shared/components/ui/menu';
+import { Select } from '@/shared/components/ui/select';
+import { EmptyState, Person, SearchBox } from '@/shared/components/ui/workspace';
+import { displayLabel } from '@/shared/utilities/display';
+import { NewProjectModal, type NewProjectFormValues } from '../components/NewProjectModal';
+import { CloneProjectModal } from '../components/CloneProjectModal';
+import { cloneProject, createProject, getOrganizationProfile, listProjects, runProjectWorkflowAction } from '../api';
+import { TRACKABLE_STEP_IDS } from '../constants/steps';
 import { PROJECT_WORKFLOW_STAGES } from '../lib/workflow-stages';
 
+function stageOf(project: ProjectListItem) {
+  if (project.workflowStatus === 'ARCHIVED') return 'archived';
+  if (project.workflowSummary?.nextAction) return project.workflowSummary.nextAction.stage;
+  if (project.workflowSummary?.packageStatus === 'CURRENT') return 'report';
+  return project.workflowSummary?.completedStages.at(-1) ?? 'register';
+}
+
+function SystemRow({ project, onClone, onArchive }: {
+  project: ProjectListItem;
+  onClone: () => void;
+  onArchive: () => void;
+}) {
+  const { activeCompanyId, user } = useAuth();
+  const id = project.id;
+  const path = '/projects/' + id;
+  const action = project.workflowSummary?.nextAction;
+  const owner = project.owner?.email ?? (project.viewerRole === 'OWNER' ? user?.email : undefined);
+  const completed = new Set((project.sections ?? []).map(section => section.name));
+  const progress = Math.round(TRACKABLE_STEP_IDS.filter(key => completed.has(key)).length / TRACKABLE_STEP_IDS.length * 100);
+  const classification = project.workflowSummary?.classificationCategory;
+  const canArchive = ['APPROVED', 'MONITORING'].includes(project.workflowStatus ?? '') &&
+    (project.viewerRole === 'OWNER' || user?.companies?.some(m => m.companyId === activeCompanyId && m.role === 'ADMIN'));
+  return (
+    <div role="row" className="ndx-row ndx-systems-row">
+      <div role="cell" className="ndx-system-name">
+        <WorkspaceLink to={path + '/overview'}>
+          <strong>{project.name}</strong>
+          <small>{displayLabel(project.lifecycleStage || 'draft')}{project.updatedAt && ' · Updated ' + new Date(project.updatedAt).toLocaleDateString()}</small>
+        </WorkspaceLink>
+      </div>
+      <div role="cell" className="ndx-system-owner"><Person name={owner}/></div>
+      <div role="cell" className="ndx-system-classification">
+        <span>{classification ? displayLabel(classification) : 'Pending'}</span>
+        {classification && <small>{project.workflowSummary?.completedStages.includes('assess') ? 'Reviewed' : 'Preliminary'}</small>}
+      </div>
+      <div role="cell" className="ndx-system-stage">
+        {displayLabel(stageOf(project))}
+        <small>{progress}% documented</small>
+      </div>
+      <div role="cell" className="ndx-system-action">
+        {action ? <WorkspaceLink to={action.href} aria-label={project.name + ' · ' + action.actionLabel} className="ndx-row-action">
+          <span>{action.actionLabel}<small>{action.assignee?.email ?? (action.permission === 'REVIEWER_OR_APPROVER' ? 'Reviewer unassigned' : owner)}</small></span><ArrowRight size={16}/>
+        </WorkspaceLink> : <WorkspaceLink to={path + '/overview'} className="ndx-row-action">Open overview<ArrowRight size={16}/></WorkspaceLink>}
+      </div>
+      <div role="cell" className="ndx-system-menu">
+        <Menu label={'Actions for ' + project.name} trigger={<Ellipsis size={18}/>}>
+          <WorkspaceLink to={path + '/overview'}>Overview</WorkspaceLink>
+          <WorkspaceLink to={path + '/ai-system-profile'}>System profile</WorkspaceLink>
+          <WorkspaceLink to={path + '/traceability'}>Traceability</WorkspaceLink>
+          <WorkspaceLink to={path + '/trust'}>Trust assessment</WorkspaceLink>
+          <WorkspaceLink to={path + '/compliance-package'}>Reports</WorkspaceLink>
+          {project.viewerRole === 'OWNER' && <button type="button" onClick={onClone}>Duplicate system</button>}
+          {canArchive && <button type="button" onClick={onArchive}>Archive system</button>}
+        </Menu>
+      </div>
+    </div>
+  );
+}
+
 export default function DashboardPage() {
-  const { token, initializing, activeCompanyId } = useAuth();
+  const { user, token, initializing, activeCompanyId } = useAuth();
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
-  const workspaceSuffix = activeCompanyId
-    ? `?companyId=${activeCompanyId}`
-    : '';
-  const [isModalOpen, setModalOpen] = useState(false);
-  const [cloneTarget, setCloneTarget] = useState<{
-    id: string;
-    name: string;
-  } | null>(null);
-  const projectsQuery = useQuery<ProjectListItem[]>({
+  const client = useQueryClient();
+  const { params, filter, clear } = useListFilters();
+  const search = params.get('search') ?? '';
+  const owner = params.get('owner') ?? '';
+  const stage = params.get('stage') ?? '';
+  const [creating, setCreating] = useState(false);
+  const [cloneTarget, setCloneTarget] = useState<ProjectListItem>();
+  const [archiveTarget, setArchiveTarget] = useState<ProjectListItem>();
+  const query = useQuery({
     queryKey: ['projects', activeCompanyId],
     enabled: Boolean(token && activeCompanyId),
     queryFn: listProjects,
     staleTime: 0,
     refetchOnMount: 'always',
   });
-  const organizationProfileQuery = useQuery({
+  const organization = useQuery({
     queryKey: ['organizationProfile', activeCompanyId],
     enabled: Boolean(token && activeCompanyId),
     queryFn: getOrganizationProfile,
+    staleTime: 60_000,
   });
-
-  const createMutation = useMutation({
-    mutationFn: (values: NewProjectFormValues) => createProject(values),
-    onSuccess: (project) => {
-      queryClient.invalidateQueries({
-        queryKey: ['projects', activeCompanyId],
-      });
-      setModalOpen(false);
-      toast.success('Project created');
+  useListScroll(query.isSuccess);
+  const refresh = () => client.invalidateQueries({ queryKey: ['projects', activeCompanyId] });
+  const create = useMutation({
+    mutationFn: ({ values }: { values: NewProjectFormValues; continueToAssessment: boolean }) => createProject(values),
+    onSuccess: (project, { continueToAssessment }) => {
+      void refresh();
+      setCreating(false);
+      toast.success(continueToAssessment ? 'AI system registered' : 'Draft saved');
       trackMarketingEvent('ai_system_registered');
-      navigate(`/projects/${project.id}/classification`);
-    },
-    onError: () => {
-      toast.error('Unable to create project');
+      const path = continueToAssessment ? 'classification' : 'ai-system-profile';
+      navigate(`/projects/${project.id}/${path}`, {
+        state: { origin: { href: '/dashboard' + (params.size ? '?' + params.toString() : ''), label: 'AI systems', y: window.scrollY, companyId: activeCompanyId } },
+      });
     },
   });
-
-  const cloneMutation = useMutation({
-    mutationFn: (payload: { projectId: string; name: string }) =>
-      cloneProject(payload.projectId, payload.name),
+  const clone = useMutation({
+    mutationFn: (payload: { projectId: string; name: string }) => cloneProject(payload.projectId, payload.name),
     onSuccess: () => {
-      queryClient.invalidateQueries({
-        queryKey: ['projects', activeCompanyId],
-      });
-      setCloneTarget(null);
-      toast.success('Project duplicated');
+      void refresh();
+      setCloneTarget(undefined);
+      toast.success('System duplicated');
     },
-    onError: () => {
-      toast.error('Unable to duplicate project');
+    onError: () => toast.error('Unable to duplicate the system. Try again.'),
+  });
+  const archive = useMutation({
+    mutationFn: (project: ProjectListItem) => runProjectWorkflowAction({
+      endpoint: `/projects/${project.id}/workflow/archive`,
+      body: { expectedVersion: project.workflowVersion },
+    }),
+    onSuccess: (_, project) => {
+      void refresh();
+      void client.invalidateQueries({ queryKey: ['project', project.id, activeCompanyId] });
+      void client.invalidateQueries({ queryKey: ['project-workflow-summary', project.id, activeCompanyId] });
+      setArchiveTarget(undefined);
+      toast.success('System archived');
     },
   });
-  const projects = projectsQuery.data ?? [];
-  const ownedProjects = projects.filter(
-    (project) => !project.viewerRole || project.viewerRole === 'OWNER',
+
+  if (!initializing && !token) return <Navigate to="/login" replace />;
+  if (!activeCompanyId) return <Navigate to="/company" replace />;
+  const systems = query.data ?? [];
+  const owners = new Map(systems.flatMap(p => p.owner ? [[p.owner.id, p.owner.email] as const] : []));
+  const current = systems.filter(p => p.workflowStatus !== 'ARCHIVED');
+  const results = systems.filter(p =>
+    p.name.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()) &&
+    (!owner || p.owner?.id === owner) &&
+    (stage ? stageOf(p) === stage : p.workflowStatus !== 'ARCHIVED'),
   );
-  const assignedProjects = projects.filter(
-    (project) => project.viewerRole && project.viewerRole !== 'OWNER',
-  );
-  const readinessBadgeClass = (value: number) =>
-    value >= 80
-      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-      : value >= 40
-        ? 'bg-amber-50 text-amber-700 border border-amber-200'
-        : 'bg-rose-50 text-rose-700 border border-rose-200';
-  const { readinessByProject, recentDocuments, attentionProjects } =
-    useMemo(() => {
-      const readinessMap = new Map<string, number>();
-      const attention: Array<{
-        project: ProjectListItem;
-        nextAction: ProjectWorkflowAction;
-      }> = [];
-      const docs: Array<{
-        id: string;
-        type: string;
-        createdAt: string;
-        projectName: string;
-      }> = [];
-
-      ownedProjects.forEach((project) => {
-        const uniqueSections = new Set(
-          (project.sections ?? []).map((section) => section.name),
-        );
-        const readiness = Math.round(
-          (uniqueSections.size / TRACKABLE_STEP_COUNT) * 100 || 0,
-        );
-        readinessMap.set(project.id, readiness);
-        const nextAction = project.workflowSummary?.nextAction;
-        if (nextAction) {
-          attention.push({ project, nextAction });
-        }
-        (project.documents ?? []).forEach((doc) => {
-          docs.push({
-            id: doc.id,
-            type: doc.type,
-            createdAt: doc.createdAt,
-            projectName: project.name,
-          });
-        });
-      });
-
-      docs.sort(
-        (a, b) =>
-          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-      );
-
-      return {
-        readinessByProject: readinessMap,
-        recentDocuments: docs.slice(0, 4),
-        attentionProjects: attention,
-      };
-    }, [ownedProjects]);
-
-  if (!initializing && !token) {
-    return <Navigate to="/login" replace />;
-  }
-
   return (
-    <AppShell title="Your projects">
-      <div className="hz-console-content hz-dashboard">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <p className="text-sm text-slate-500">
-              Track each AI system from setup to approval.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              onClick={() => setModalOpen(true)}
-              className="hz-button hz-button--primary"
-            >
-              Add an AI system
-            </button>
-            <Link to="/company" className="hz-button hz-button--outline">
-              Organization settings
-            </Link>
-          </div>
+    <AppShell>
+      <div className="ndx-page-heading">
+        <div>
+          <h1>AI systems</h1>
+          {query.isSuccess && <p>{current.length} active {current.length === 1 ? 'system' : 'systems'}</p>}
         </div>
-        <div className="hz-dashboard__metrics mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          <div className="hz-dashboard__metric-card border border-slate-200 bg-white p-6 shadow-sm">
-            <p className="text-sm font-semibold text-slate-700">AI systems</p>
-            <p className="mt-3 text-3xl font-semibold text-slate-900">
-              {ownedProjects.length}
-            </p>
-            <p className="mt-1 text-sm text-slate-500">Registered</p>
-          </div>
-          <div
-            id="reviews"
-            className="hz-dashboard__metric-card border border-slate-200 bg-white p-6 shadow-sm"
-          >
-            <p className="text-sm font-semibold text-slate-700">
-              Reviews waiting
-            </p>
-            <p className="mt-3 text-3xl font-semibold text-slate-900">
-              {assignedProjects.length}
-            </p>
-            <p className="mt-1 text-sm text-slate-500">Assigned</p>
-          </div>
-          <div
-            id="documents"
-            className="hz-dashboard__metric-card border border-slate-200 bg-white p-6 shadow-sm"
-          >
-            <p className="text-sm font-semibold text-slate-700">
-              Documents created
-            </p>
-            <p className="mt-3 text-3xl font-semibold text-slate-900">
-              {ownedProjects.reduce(
-                (count, project) => count + (project.documents?.length ?? 0),
-                0,
-              )}
-            </p>
-            <p className="mt-1 text-sm text-slate-500">All systems</p>
-          </div>
-          {recentDocuments.length ? (
-            <div
-              id="recent-activity"
-              className="hz-dashboard__metric-card border border-slate-200 bg-white p-6 shadow-sm sm:col-span-2 lg:col-span-3"
-            >
-              <div className="flex items-center justify-between">
-                <p className="text-sm font-semibold text-slate-700">
-                  Recent documents
-                </p>
-                <span className="text-xs text-slate-400">
-                  {recentDocuments.length} recent records
-                </span>
-              </div>
-              <div className="mt-4 space-y-3">
-                {recentDocuments.map((doc) => (
-                  <div
-                    key={doc.id}
-                    className="flex items-center justify-between rounded-xl border border-slate-100 px-3 py-2"
-                  >
-                    <div>
-                      <p className="text-sm font-semibold text-slate-800">
-                        {DOCUMENT_LABELS[doc.type] ?? doc.type}
-                      </p>
-                      <p className="text-xs text-slate-500">
-                        {doc.projectName} ·{' '}
-                        {new Date(doc.createdAt).toLocaleString(undefined, {
-                          dateStyle: 'medium',
-                          timeStyle: 'short',
-                        })}
-                      </p>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          ) : null}
-        </div>
-        {!projectsQuery.isLoading && ownedProjects.length === 0 ? (
-          <section className="mt-6 rounded-2xl border border-sky-200 bg-sky-50/70 p-6 shadow-sm">
-            <div className="flex flex-wrap items-start justify-between gap-4">
-              <div>
-                <p className="text-sm font-semibold text-sky-900">
-                  Your first 30 minutes
-                </p>
-                <h2 className="mt-1 text-xl font-semibold text-slate-900">
-                  Add your first AI system to get started.
-                </h2>
-                <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-600">
-                  You do not need every policy or document upfront. Start with
-                  the system name and intended use; we will identify likely
-                  requirements and the next evidence to collect.
-                </p>
-              </div>
-              <button
-                onClick={() => setModalOpen(true)}
-                className="hz-button hz-button--primary"
-              >
-                Add your first AI system
-              </button>
-              <Link
-                to="/demo/loan-approval-ai"
-                className="hz-button hz-button--outline"
-              >
-                Try a safe fictional example
-              </Link>
-            </div>
-            <ol className="mt-5 grid gap-3 md:grid-cols-5">
-              {PROJECT_WORKFLOW_STAGES.map((stage) => (
-                <li
-                  key={stage.id}
-                  className="rounded-xl border border-sky-100 bg-white p-4"
-                >
-                  <span className="text-xs font-bold text-sky-700">
-                    STEP {stage.number}
-                  </span>
-                  <p className="mt-1 font-semibold text-slate-900">
-                    {stage.label}
-                  </p>
-                  <p className="mt-1 text-sm text-slate-600">
-                    {stage.description}
-                  </p>
-                </li>
-              ))}
-            </ol>
-          </section>
-        ) : null}
-        {attentionProjects.length ? (
-          <section className="mt-6 rounded-2xl border border-amber-200 border-l-4 bg-white p-5 shadow-sm">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <h2 className="text-base font-semibold text-slate-900">
-                  Next actions
-                </h2>
-                <p className="mt-1 text-sm text-slate-500">
-                  What needs your attention.
-                </p>
-              </div>
-              <span className="text-xs font-semibold text-slate-500">
-                {attentionProjects.length} system
-                {attentionProjects.length === 1 ? '' : 's'}
-              </span>
-            </div>
-            <div className="mt-4 grid max-w-2xl gap-2">
-              {attentionProjects.map(({ project, nextAction }) => (
-                <Link
-                  key={project.id}
-                  to={nextAction.href}
-                  className="rounded-xl border border-slate-200 p-3 hover:border-amber-400"
-                >
-                  <div className="flex items-center justify-between gap-3">
-                    <p className="font-semibold text-slate-900">
-                      {project.name}
-                    </p>
-                    <span className="shrink-0 text-sm font-semibold text-sky-700">
-                      {nextAction.actionLabel} →
-                    </span>
-                  </div>
-                  <p className="mt-2 text-sm text-slate-600">
-                    {nextAction.detail}
-                  </p>
-                </Link>
-              ))}
-            </div>
-          </section>
-        ) : null}
-        {assignedProjects.length ? (
-          <div className="hz-dashboard__assigned mt-6 rounded-[1.75rem] border border-slate-200 bg-white/92 p-6 shadow-[0_22px_50px_-34px_rgba(15,23,42,0.22)]">
-            <div className="flex items-center justify-between">
-              <p className="text-sm font-semibold text-slate-700">My work</p>
-              <span className="text-xs text-slate-400">
-                {assignedProjects.length} active
-              </span>
-            </div>
-            <div className="mt-3 space-y-2">
-              {assignedProjects.map((project) => (
-                <Link
-                  key={project.id}
-                  to={`/projects/${project.id}${workspaceSuffix}`}
-                  className="flex items-center justify-between rounded-xl border border-slate-100 px-3 py-2 hover:border-sky-200"
-                >
-                  <div>
-                    <p className="text-sm font-semibold text-slate-900">
-                      {project.name}
-                    </p>
-                    <p className="text-xs text-slate-500">
-                      Assigned as{' '}
-                      {project.viewerRole?.toLowerCase() ?? 'reviewer'}
-                    </p>
-                  </div>
-                  <span className="text-xs font-semibold text-slate-500">
-                    {(project.workflowStatus ?? 'IN_REVIEW').replaceAll(
-                      '_',
-                      ' ',
-                    )}
-                  </span>
-                </Link>
-              ))}
-            </div>
-          </div>
-        ) : null}
-        <div
-          id="systems"
-          className="hz-dashboard__table mt-8 hidden overflow-hidden rounded-[1.75rem] border border-slate-200 bg-white/92 shadow-[0_22px_50px_-34px_rgba(15,23,42,0.22)] md:block"
-        >
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[720px] text-left text-sm">
-              <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
-                <tr>
-                  <th className="px-6 py-3 font-medium">Name</th>
-                  <th className="px-6 py-3 font-medium">Industry</th>
-                  <th className="px-6 py-3 font-medium">What applies</th>
-                  <th className="px-6 py-3 font-medium">
-                    Documentation progress
-                  </th>
-                  <th className="px-6 py-3 font-medium">Created</th>
-                  <th className="px-6 py-3 font-medium"></th>
-                </tr>
-              </thead>
-              <tbody>
-                {ownedProjects.length ? (
-                  ownedProjects.map((project) => {
-                    const readiness = readinessByProject.get(project.id) ?? 0;
-                    const readinessBadge = readinessBadgeClass(readiness);
-                    return (
-                      <tr
-                        key={project.id}
-                        className="border-b border-slate-100"
-                      >
-                        <td className="px-6 py-4 font-medium text-slate-900">
-                          {project.name}
-                        </td>
-                        <td className="px-6 py-4 text-slate-600">
-                          {project.industry ?? '—'}
-                        </td>
-                        <td className="px-6 py-4 text-slate-600">
-                          {project.riskLevel ? 'Preliminary' : 'Not classified'}
-                        </td>
-                        <td className="px-6 py-4">
-                          <span
-                            className={`rounded-full px-2 py-1 text-xs font-semibold ${readinessBadge}`}
-                          >
-                            {readiness}%
-                          </span>
-                        </td>
-                        <td className="px-6 py-4 text-slate-600">
-                          {new Date(project.createdAt).toLocaleDateString()}
-                        </td>
-                        <td className="px-6 py-4 text-right">
-                          <div className="flex items-center justify-end gap-3">
-                            <button
-                              onClick={() =>
-                                setCloneTarget({
-                                  id: project.id,
-                                  name: project.name,
-                                })
-                              }
-                              className="text-xs font-medium text-slate-500 hover:text-slate-700"
-                            >
-                              Duplicate
-                            </button>
-                            <Link
-                              to={`/projects/${project.id}/trust${workspaceSuffix}`}
-                              className="text-sm font-medium text-slate-500 hover:text-sky-600"
-                            >
-                              Assessment →
-                            </Link>
-                            <Link
-                              to={`/projects/${project.id}${workspaceSuffix}`}
-                              className="text-sm font-medium text-sky-600 hover:text-sky-500"
-                            >
-                              Open →
-                            </Link>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })
-                ) : (
-                  <tr>
-                    <td
-                      colSpan={6}
-                      className="px-6 py-10 text-center text-slate-500"
-                    >
-                      {projectsQuery.isLoading
-                        ? 'Loading projects...'
-                        : 'No projects yet. Create one to get started.'}
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-        <div className="mt-6 space-y-4 md:hidden">
-          {ownedProjects.length ? (
-            ownedProjects.map((project) => {
-              const readiness = readinessByProject.get(project.id) ?? 0;
-              const readinessBadge = readinessBadgeClass(readiness);
-              return (
-                <div
-                  key={project.id}
-                  className="rounded-[1.5rem] border border-slate-200 bg-white/92 p-4 shadow-[0_18px_40px_-32px_rgba(15,23,42,0.2)]"
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                      <p className="text-base font-semibold text-slate-900">
-                        {project.name}
-                      </p>
-                      <p className="text-sm text-slate-500">
-                        {project.industry ?? '—'} ·{' '}
-                        {project.riskLevel
-                          ? 'Classification'
-                          : 'Not classified'}
-                      </p>
-                    </div>
-                    <span
-                      className={`rounded-full px-2 py-1 text-xs font-semibold ${readinessBadge}`}
-                    >
-                      {readiness}%
-                    </span>
-                  </div>
-                  <div className="mt-3 flex flex-wrap items-center gap-2 text-sm text-slate-500">
-                    <span className="font-medium text-slate-600">Created:</span>
-                    <span>
-                      {new Date(project.createdAt).toLocaleDateString()}
-                    </span>
-                  </div>
-                  <div className="mt-4 flex flex-wrap gap-3">
-                    <button
-                      onClick={() =>
-                        setCloneTarget({
-                          id: project.id,
-                          name: project.name,
-                        })
-                      }
-                      className="text-xs font-medium text-slate-500 hover:text-slate-700"
-                    >
-                      Duplicate
-                    </button>
-                    <Link
-                      to={`/projects/${project.id}/trust${workspaceSuffix}`}
-                      className="text-sm font-medium text-slate-500 hover:text-sky-600"
-                    >
-                      Assessment →
-                    </Link>
-                    <Link
-                      to={`/projects/${project.id}${workspaceSuffix}`}
-                      className="text-sm font-medium text-sky-600 hover:text-sky-500"
-                    >
-                      Open →
-                    </Link>
-                  </div>
-                </div>
-              );
-            })
-          ) : (
-            <div className="rounded-[1.5rem] border border-dashed border-slate-200 bg-white/92 p-6 text-center text-sm text-slate-500 shadow-[0_18px_40px_-32px_rgba(15,23,42,0.2)]">
-              {projectsQuery.isLoading
-                ? 'Loading projects...'
-                : 'No projects yet. Create one to get started.'}
-            </div>
-          )}
-        </div>
-        <NewProjectModal
-          isOpen={isModalOpen}
-          onClose={() => setModalOpen(false)}
-          onSubmit={(values) => createMutation.mutate(values)}
-          isSubmitting={createMutation.isPending}
-          organizationProfile={organizationProfileQuery.data}
-        />
-        <CloneProjectModal
-          isOpen={Boolean(cloneTarget)}
-          projectName={cloneTarget?.name ?? ''}
-          defaultName={
-            cloneTarget ? `${cloneTarget.name} Template` : 'New AI System'
-          }
-          isSubmitting={cloneMutation.isPending}
-          onClose={() => setCloneTarget(null)}
-          onSubmit={(name) => {
-            if (cloneTarget) {
-              cloneMutation.mutate({ projectId: cloneTarget.id, name });
-            }
-          }}
-        />
+        <Button type="button" onClick={() => { create.reset(); setCreating(true); }}>
+          <Plus size={18}/>Add an AI system
+        </Button>
       </div>
+      <section className="ndx-surface" aria-label="AI systems">
+        <div className="ndx-toolbar">
+          <SearchBox label="Search systems" value={search} onChange={value => filter('search', value)}/>
+          <Select aria-label="Filter by owner" value={owner} onChange={event => filter('owner', event.target.value)}>
+            <option value="">All owners</option>
+            {Array.from(owners, ([id, email]) => <option key={id} value={id}>{email}</option>)}
+          </Select>
+          <Select aria-label="Filter by stage" value={stage} onChange={event => filter('stage', event.target.value)}>
+            <option value="">All stages</option>
+            {PROJECT_WORKFLOW_STAGES.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+            <option value="archived">Archived</option>
+          </Select>
+        </div>
+        {query.isPending ? <p role="status" className="ndx-pad">Loading AI systems…</p>
+          : query.isError ? <p role="alert" className="ndx-pad">Could not load AI systems. <button className="ndx-link" onClick={() => void query.refetch()}>Retry</button></p>
+          : results.length ? <div role="table" aria-label="System list">
+            <div className="ndx-column-head ndx-systems-row" role="row">
+              {['AI system', 'Owner', 'Classification', 'Stage', 'Next action', ''].map(label =>
+                <span key={label} role="columnheader">{label || <span className="sr-only">Actions</span>}</span>)}
+            </div>
+            {results.map(project => <SystemRow key={project.id} project={project}
+              onClone={() => setCloneTarget(project)}
+              onArchive={() => { archive.reset(); setArchiveTarget(project); }}/>)}
+          </div>
+          : systems.length ? <EmptyState title="No systems match your filters" icon={Search}>
+            <Button type="button" variant="outline" onClick={clear}>Clear filters</Button>
+          </EmptyState> : <EmptyState title="Register your first AI system" icon={BriefcaseBusiness}>
+            <p>Start with the intended use and the people affected.</p>
+            <Link to="/demo/loan-approval-ai" className="ndx-link">Try a safe fictional example</Link>
+          </EmptyState>}
+      </section>
+      <NewProjectModal isOpen={creating} onClose={() => setCreating(false)}
+        organizationProfile={organization.data} owner={user?.email} isSubmitting={create.isPending}
+        error={create.isError ? 'Unable to register this system. Check the details and try again.' : undefined}
+        onSubmit={(values, continueToAssessment) => create.mutate({ values, continueToAssessment })}/>
+      <CloneProjectModal isOpen={Boolean(cloneTarget)} projectName={cloneTarget?.name ?? ''}
+        defaultName={cloneTarget ? cloneTarget.name + ' copy' : ''} isSubmitting={clone.isPending}
+        onClose={() => setCloneTarget(undefined)}
+        onSubmit={(name) => { if (cloneTarget) clone.mutate({ projectId: cloneTarget.id, name }); }}/>
+      {archiveTarget && <Dialog title="Archive this AI system?" onClose={() => setArchiveTarget(undefined)} busy={archive.isPending}>
+        <p>{archiveTarget.name} will move to Archived. This action is permanent.</p>
+        {archive.isError && <p role="alert" className="ndx-notice">Unable to archive the system. Reload its current status and try again.</p>}
+        <div className="ndx-actions">
+          <Button type="button" variant="outline" disabled={archive.isPending} onClick={() => setArchiveTarget(undefined)}>Cancel</Button>
+          <Button type="button" disabled={archive.isPending} onClick={() => archive.mutate(archiveTarget)}>
+            {archive.isPending ? 'Archiving…' : 'Confirm archive'}
+          </Button>
+        </div>
+      </Dialog>}
     </AppShell>
   );
 }

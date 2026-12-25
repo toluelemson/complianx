@@ -13,6 +13,9 @@ import {
 
 export const projectWorkflowInclude = Prisma.validator<Prisma.ProjectInclude>()(
   {
+    owner: { select: { id: true, email: true } },
+    reviewer: { select: { id: true, email: true } },
+    approver: { select: { id: true, email: true } },
     assessments: {
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: 1,
@@ -41,6 +44,7 @@ export const projectWorkflowInclude = Prisma.validator<Prisma.ProjectInclude>()(
         id: true,
         status: true,
         ownerId: true,
+        owner: { select: { id: true, email: true } },
         approvalState: true,
         classificationResultId: true,
         obligation: { select: { title: true } },
@@ -77,7 +81,7 @@ export const projectWorkflowInclude = Prisma.validator<Prisma.ProjectInclude>()(
     findings: {
       where: { status: { notIn: ['RESOLVED', 'ACCEPTED_RISK'] } },
       orderBy: [{ severity: 'desc' }, { createdAt: 'asc' }],
-      select: { id: true },
+      select: { id: true, owner: { select: { id: true, email: true } } },
     },
     auditEvents: {
       where: { OR: workflowAuditFilter },
@@ -132,6 +136,7 @@ export function buildProjectWorkflowSummary(
   viewer: { id: string; membershipRole?: string | null },
   materialChange: Date | undefined,
   now: Date,
+  includeActions = false,
 ): ProjectWorkflowSummary {
   const assessment = project.assessments[0];
   const classification = assessment?.classifications[0];
@@ -165,6 +170,7 @@ export function buildProjectWorkflowSummary(
         item.classificationResultId === classification.id),
   );
   const items: ProjectWorkflowAction[] = [];
+  const reviewer = project.reviewer ?? project.approver;
   function add(
     stage: ProjectWorkflowStageId,
     category: ProjectWorkflowAction['category'],
@@ -175,9 +181,11 @@ export function buildProjectWorkflowSummary(
     permission: ProjectWorkflowAction['permission'],
     entityType: ProjectWorkflowAction['entityType'] = 'project',
     entityId = project.id,
+    assignee = permission === 'REVIEWER_OR_APPROVER' ? reviewer : project.owner,
   ) {
     items.push({
       stage,
+      assignee,
       category,
       title,
       detail,
@@ -246,7 +254,8 @@ export function buildProjectWorkflowSummary(
       hasVerifiedSupportingEvidence(link, project.id, now),
     );
     const pending = item.evidence.some(
-      ({ artifact }) =>
+      ({ artifact, linkType }) =>
+        linkType !== 'REFERENCE' &&
         artifact?.projectId === project.id &&
         artifact.status === 'PENDING' &&
         (!artifact.expiresAt || artifact.expiresAt > now) &&
@@ -258,7 +267,12 @@ export function buildProjectWorkflowSummary(
       item.status === 'COMPLETE'
     )
       verifiedRequirements++;
-    if (item.ownerId && (verified || pending) && !item.actions.length)
+    if (
+      item.ownerId &&
+      (verified || pending) &&
+      !item.actions.length &&
+      ['READY_FOR_REVIEW', 'APPROVED'].includes(item.approvalState)
+    )
       preparedRequirements++;
     if (!item.ownerId)
       add(
@@ -289,7 +303,7 @@ export function buildProjectWorkflowSummary(
         `${expired ? 'Evidence has expired' : rejected ? 'Evidence was rejected' : 'Evidence is missing'}: ${title}`,
         'Link current supporting evidence for this requirement.',
         expired || rejected ? 'Replace evidence' : 'Upload evidence',
-        `evidence${section}`,
+        `requirements${section}`,
         'OWNER',
         'requirement',
         item.id,
@@ -305,6 +319,19 @@ export function buildProjectWorkflowSummary(
         'CONTRIBUTOR',
         'requirement',
         item.id,
+        item.owner ?? project.owner,
+      );
+    } else if (item.approvalState === 'DRAFT') {
+      add(
+        'comply',
+        owner ? 'ACTION_REQUIRED' : 'WAITING',
+        `Request requirement review: ${title}`,
+        'Check the supporting evidence and send this requirement for review.',
+        'Open requirement',
+        `requirements${section}`,
+        'OWNER',
+        'requirement',
+        item.id,
       );
     } else if (!verified) {
       add(
@@ -313,7 +340,7 @@ export function buildProjectWorkflowSummary(
         `Evidence needs review: ${title}`,
         'Evidence has been linked and is awaiting a human decision.',
         'Open evidence',
-        `evidence${section}`,
+        `requirements${section}`,
         'REVIEWER_OR_APPROVER',
         'requirement',
         item.id,
@@ -345,6 +372,7 @@ export function buildProjectWorkflowSummary(
         'CONTRIBUTOR',
         'requirement',
         item.id,
+        item.owner ?? project.owner,
       );
   }
 
@@ -355,10 +383,11 @@ export function buildProjectWorkflowSummary(
       'Resolve an open finding',
       'Record the resolution and any supporting evidence.',
       'Open findings',
-      'findings',
+      `findings?item=${finding.id}`,
       'CONTRIBUTOR',
       'finding',
       finding.id,
+      finding.owner ?? project.owner,
     );
   if (classified && assessment?.status !== 'FINALIZED')
     add(
@@ -451,6 +480,11 @@ export function buildProjectWorkflowSummary(
   return {
     projectId: project.id,
     name: project.name,
+    ...(includeActions && {
+      owner: project.owner,
+      intendedUse: project.intendedUse,
+      actions: terminal ? [] : items,
+    }),
     workflowStatus: project.workflowStatus,
     completedStages,
     classificationCategory: classification?.category ?? null,

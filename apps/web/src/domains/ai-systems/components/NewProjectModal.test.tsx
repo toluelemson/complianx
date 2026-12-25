@@ -2,18 +2,17 @@ import '@testing-library/jest-dom/vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { NewProjectModal } from './NewProjectModal';
+import { MemoryRouter } from 'react-router-dom';
 
 describe('NewProjectModal', () => {
-  it('keeps the first step focused on the required system name', async () => {
+  it('collects system details and submits the profile to the assessment', async () => {
     const onSubmit = vi.fn();
 
-    render(<NewProjectModal isOpen onClose={vi.fn()} onSubmit={onSubmit} />);
+    render(<MemoryRouter><NewProjectModal isOpen onClose={vi.fn()} onSubmit={onSubmit} /></MemoryRouter>);
 
     expect(screen.getByText('Required')).toBeVisible();
-    expect(
-      screen.getByText(/add intended use, owners, and deployment details/i),
-    ).toBeVisible();
-    expect(screen.queryByLabelText('Intended use')).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Intended use'), { target: { value: 'Review loans' } });
+    fireEvent.change(screen.getByLabelText('People affected'), { target: { value: 'Applicants' } });
 
     fireEvent.change(screen.getByRole('textbox', { name: /system name/i }), {
       target: { value: 'Harbor Assist' },
@@ -24,7 +23,8 @@ describe('NewProjectModal', () => {
 
     await waitFor(() =>
       expect(onSubmit).toHaveBeenCalledWith(
-        expect.objectContaining({ name: 'Harbor Assist' }),
+        expect.objectContaining({ name: 'Harbor Assist', intendedUse: 'Review loans', affectedPersons: 'Applicants' }),
+        true,
       ),
     );
   });

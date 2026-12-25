@@ -34,9 +34,10 @@ export function useProjectDocuments(
   activeCompanyId: string | undefined,
   readiness?: GenerationReadiness,
   onDocumentsChanged?: () => void,
+  initialType?: string,
 ) {
   const [selectedDocumentTypes, setSelectedDocumentTypes] = useState<string[]>(
-    () => [...DEFAULT_DOCUMENT_SELECTION],
+    () => initialType && DOCUMENT_GENERATION_OPTIONS.some(option => option.type === initialType) ? [initialType] : [...DEFAULT_DOCUMENT_SELECTION],
   );
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const preview = useDocumentFilePreview<DocumentItem>();
@@ -79,11 +80,13 @@ export function useProjectDocuments(
     );
   }, [runsQuery.data, onDocumentsChanged, queryClient]);
   const planQuery = useQuery<BillingPlan>({
-    queryKey: ['billing', 'plan'],
+    queryKey: ['billing', 'plan', activeCompanyId],
+    enabled: monetizationEnabled && Boolean(activeCompanyId),
     queryFn: getBillingPlan,
   });
   const usageQuery = useQuery<BillingUsage>({
-    queryKey: ['billing', 'usage'],
+    queryKey: ['billing', 'usage', activeCompanyId],
+    enabled: monetizationEnabled && Boolean(activeCompanyId),
     queryFn: getBillingUsage,
   });
   const docLimit = !monetizationEnabled

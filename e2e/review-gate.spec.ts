@@ -13,7 +13,7 @@ test('Mia sees what needs fixing before asking for a review', async ({
   await expect(
     page.getByRole('heading', { name: 'Review and approval flow' }),
   ).toBeVisible();
-  await expect(page.getByText('Resolve the release gate')).toBeVisible();
+  await expect(page.getByText('Complete the submission checks below.')).toBeVisible();
   await expect(
     page.getByRole('button', { name: 'Send for review' }),
   ).toBeDisabled();
@@ -27,11 +27,11 @@ test('legacy bookmarks preserve project context and documentation remains editab
     /\/projects\/e2e-project\?companyId=e2e-company#workflow$/,
   );
   await expect(
-    page.getByRole('heading', { name: 'Your 5-stage plan' }),
+    page.getByRole('navigation', { name: 'Project stages' }),
   ).toBeVisible();
   await page.reload();
   await expect(
-    page.getByRole('heading', { name: 'Your 5-stage plan' }),
+    page.getByRole('navigation', { name: 'Project stages' }),
   ).toBeVisible();
   await page.goto('/projects/e2e-project/documents');
   await expect(page).toHaveURL(/\/projects\/e2e-project\/compliance-package/);

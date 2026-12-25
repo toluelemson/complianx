@@ -1,8 +1,11 @@
-import { Link, Navigate, useParams } from 'react-router-dom';
+import { Navigate, useParams } from 'react-router-dom';
+import { WorkspaceLink } from '@/app/layout/WorkspaceLink';
+import { ChevronRight } from 'lucide-react';
 import { AppShell } from '@/app/layout/AppShell';
 import { useAuth } from '@/app/providers/AuthContext';
 
 const tools = [
+  { label: 'Trust assessment', description: 'Track fairness, robustness and drift with datasets and models.', path: 'trust' },
   {
     label: 'Compliance traceability',
     description:
@@ -41,32 +44,17 @@ export default function ProjectAdvancedPage() {
   if (!initializing && !token) return <Navigate to="/login" replace />;
 
   return (
-    <AppShell title="Advanced tools" projectId={projectId}>
-      <div className="hz-console-content space-y-6">
-        <Link
-          to={`/projects/${projectId}/overview`}
-          className="text-sm text-slate-500 hover:text-sky-600"
-        >
-          ← Project overview
-        </Link>
-        <div className="grid gap-4 md:grid-cols-2">
-          {tools.map((tool) => (
-            <Link
-              key={tool.path}
-              to={`/projects/${projectId}/${tool.path}`}
-              className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition hover:border-sky-300 hover:shadow-md"
-            >
-              <h2 className="font-semibold text-slate-900">{tool.label}</h2>
-              <p className="mt-2 text-sm leading-6 text-slate-600">
-                {tool.description}
-              </p>
-              <span className="mt-4 inline-flex text-sm font-semibold text-sky-700">
-                Open →
-              </span>
-            </Link>
-          ))}
-        </div>
-      </div>
+    <AppShell projectId={projectId}>
+      <section className="ndx-narrow ndx-surface">
+        <div className="ndx-section-heading"><h2>Advanced tools</h2></div>
+        {tools.map(tool => (
+          <WorkspaceLink key={tool.path} to={`/projects/${projectId}/${tool.path}`}
+            className="ndx-row" style={{ gridTemplateColumns: 'minmax(0, 1fr) 16px' }}>
+            <span><strong>{tool.label}</strong><small>{tool.description}</small></span>
+            <ChevronRight size={16}/>
+          </WorkspaceLink>
+        ))}
+      </section>
     </AppShell>
   );
 }

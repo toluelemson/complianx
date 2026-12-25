@@ -81,11 +81,43 @@ export class UsersService {
   }
 
   async getProfile(userId: string) {
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        email: true,
+        role: true,
+        companyId: true,
+        defaultCompanyId: true,
+        emailVerified: true,
+        createdAt: true,
+        updatedAt: true,
+        firstName: true,
+        lastName: true,
+        jobTitle: true,
+        phone: true,
+        timezone: true,
+        preferredLocale: true,
+        companies: {
+          select: {
+            companyId: true,
+            role: true,
+            company: { select: { name: true } },
+          },
+        },
+      },
+    });
     if (!user) {
       throw new NotFoundException('User not found');
     }
-    return this.sanitize(user);
+    return {
+      ...user,
+      companies: user.companies.map(({ companyId, role, company }) => ({
+        companyId,
+        role,
+        companyName: company.name,
+      })),
+    };
   }
 
   async updateProfile(userId: string, dto: UpdateUserProfileCommand) {

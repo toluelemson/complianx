@@ -5,6 +5,7 @@ import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from './../src/app.module';
 import { PrismaService } from '../src/platform/database/prisma.service';
+import { EmailService } from '../src/platform/email/email.service';
 import { ReportGenerationQueueService } from '../src/domains/reporting/application/report-generation/report-generation-queue.service';
 import {
   FILE_STORAGE,
@@ -17,11 +18,22 @@ process.env.MONETIZATION_ENABLED = 'false';
 
 describe('API security (e2e)', () => {
   let app: INestApplication<App>;
+  const sendVerificationEmail = jest.fn().mockResolvedValue(undefined);
 
   beforeEach(async () => {
+    sendVerificationEmail.mockClear();
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
+    })
+      .overrideProvider(EmailService)
+      .useValue({
+        sendVerificationEmail,
+        sendInvitation: jest.fn().mockResolvedValue(undefined),
+        sendPasswordReset: jest.fn().mockResolvedValue(undefined),
+        sendReminder: jest.fn().mockResolvedValue(undefined),
+        sendCustomEmail: jest.fn().mockResolvedValue(undefined),
+      } satisfies Pick<EmailService, keyof EmailService>)
+      .compile();
 
     app = moduleFixture.createNestApplication();
     app.setGlobalPrefix('api');
@@ -295,6 +307,45 @@ describe('API security (e2e)', () => {
     ).resolves.toBeNull();
   });
 
+  it('keeps a checker result in signup and resend verification links without accepting arbitrary redirects', async () => {
+    const http = request(app.getHttpServer());
+    const email = `checker-owner-${Date.now()}@example.invalid`;
+    const publicResultId = 'public_0123456789abcdefabcd';
+    await http
+      .post('/api/auth/signup')
+      .send({
+        email,
+        password: 'local-e2e-password',
+        accountType: 'personal',
+        publicResultId: 'https://outside.example',
+      })
+      .expect(400);
+    await http
+      .post('/api/auth/signup')
+      .send({
+        email,
+        password: 'local-e2e-password',
+        accountType: 'personal',
+        publicResultId,
+      })
+      .expect(201);
+    expect(sendVerificationEmail).toHaveBeenCalledWith(
+      email,
+      expect.any(String),
+      publicResultId,
+    );
+    sendVerificationEmail.mockClear();
+    await http
+      .post('/api/auth/resend-verification')
+      .send({ email, publicResultId })
+      .expect(201);
+    expect(sendVerificationEmail).toHaveBeenCalledWith(
+      email,
+      expect.any(String),
+      publicResultId,
+    );
+  });
+
   it('registers a new organization owner and opens their AI system workflow', async () => {
     const http = request(app.getHttpServer());
     const email = `recruitment-owner-${Date.now()}@example.invalid`;
@@ -310,6 +361,10 @@ describe('API security (e2e)', () => {
       .expect(201);
     const companyId = signup.body.user.companyId;
     expect(companyId).toEqual(expect.any(String));
+    expect(sendVerificationEmail).toHaveBeenCalledWith(
+      email,
+      expect.any(String),
+    );
     const user = await app.get(PrismaService).user.findUniqueOrThrow({
       where: { email },
       select: { emailVerificationToken: true },
@@ -944,10 +999,21 @@ describe('API security (e2e)', () => {
       .get('/api/projects')
       .set(ownerHeaders)
       .expect(200);
+    const { actions, owner, intendedUse, ...compactSummary } = current.body;
+    expect(actions).toEqual([]);
+    expect(owner).toEqual(
+      expect.objectContaining({
+        id: expect.any(String),
+        email: expect.any(String),
+      }),
+    );
+    expect(intendedUse).toBe(
+      'Help recruiters rank applications for human review',
+    );
     expect(
       list.body.find(({ id }: { id: string }) => id === project.body.id)
         ?.workflowSummary,
-    ).toEqual(current.body);
+    ).toEqual(compactSummary);
     await request(app.getHttpServer())
       .patch(`/api/projects/${project.body.id}`)
       .set(ownerHeaders)

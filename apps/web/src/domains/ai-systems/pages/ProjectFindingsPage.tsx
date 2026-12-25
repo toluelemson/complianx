@@ -1,177 +1,128 @@
 import { useState } from 'react';
-import { Link, Navigate, useParams } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import toast from 'react-hot-toast';
-import { AppShell } from '@/app/layout/AppShell';
-import { useAuth } from '@/app/providers/AuthContext';
-import { HelpTooltip } from '@/shared/components/ui/help-tooltip';
-import {
-  createProjectFinding,
-  listProjectFindings,
-  getProject,
-  listProjectObligations,
-} from '../api';
+import { useMutation } from '@tanstack/react-query';
+import { ChevronRight, Flag } from 'lucide-react';
+import { WorkspaceLink } from '@/app/layout/WorkspaceLink';
+import { Button } from '@/shared/components/ui/button';
+import { Dialog } from '@/shared/components/ui/dialog';
+import { Select } from '@/shared/components/ui/select';
+import { Textarea } from '@/shared/components/ui/textarea';
+import { EmptyState, Person, Status } from '@/shared/components/ui/workspace';
+import { displayLabel } from '@/shared/utilities/display';
+import { createProjectFinding, updateProjectFinding, type ProjectFinding } from '../api';
+import { ComplianceList } from '../components/ComplianceList';
 import { FindingWorkflow } from '../components/FindingWorkflow';
+import { useProjectAssignees } from '../hooks/useProjectAssignees';
+import { closedFinding, type ComplianceData, type WorkRow } from '../lib/compliance';
 
-export default function ProjectFindingsPage() {
-  const { projectId = '' } = useParams<{ projectId: string }>();
-  const { token, initializing, activeCompanyId, user } = useAuth();
-  const client = useQueryClient();
+function findingTone(finding: ProjectFinding): WorkRow['tone'] {
+  if (finding.status === 'RESOLVED') return 'success';
+  if (finding.status === 'ACCEPTED_RISK') return 'neutral';
+  if (finding.status === 'READY_FOR_REVIEW') return 'pending';
+  return ['CRITICAL', 'HIGH'].includes(finding.severity) ? 'danger' : 'warning';
+}
+
+export function ProjectFindingsPage(data: ComplianceData) {
+  const { project, findings } = data;
+  const rows = findings.map(finding => ({
+    id: finding.id, title: finding.description, priority: finding.severity,
+    subtitle: displayLabel(finding.severity) + ' severity · ' + (finding.obligation?.obligation?.title ?? displayLabel(finding.source)),
+    owner: finding.owner, status: displayLabel(finding.status), tone: findingTone(finding),
+  }));
+  return <ComplianceList projectId={project.id} items={rows} view="findings"
+    empty={<EmptyState icon={Flag} title="No findings yet">
+      <p>Record a problem here or from the requirement it affects.</p>
+    </EmptyState>}
+    detail={id => <FindingDetail key={id} {...data} finding={findings.find(item => item.id === id)!}/>}
+  />;
+}
+
+export function NewFinding({ project, requirements, requirementId, close, open, refresh }: ComplianceData & {
+  requirementId: string;
+  close: () => void;
+  open: (id: string) => void;
+}) {
   const [description, setDescription] = useState('');
-  const findings = useQuery({
-    queryKey: ['findings', projectId, activeCompanyId],
-    enabled: Boolean(token && projectId && activeCompanyId),
-    queryFn: () => listProjectFindings(projectId),
-  });
+  const [obligationId, setObligationId] = useState(requirementId);
+  const [severity, setSeverity] = useState<'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL'>('MEDIUM');
+  const [ownerId, setOwnerId] = useState(requirements.find(item => item.id === requirementId)?.owner?.id ?? '');
+  const members = useProjectAssignees(project);
   const create = useMutation({
-    mutationFn: () =>
-      createProjectFinding(projectId, {
-        source: 'MANUAL_REVIEW',
-        obligationId: obligationId || undefined,
-        severity: 'MEDIUM',
-        description: description.trim(),
-      }),
-    onSuccess: () => {
-      setDescription('');
-      void client.invalidateQueries({
-        queryKey: ['findings', projectId, activeCompanyId],
-      });
-      toast.success('Finding created');
-    },
-    onError: () => toast.error('Unable to create finding'),
+    mutationFn: () => createProjectFinding(project.id, {
+      source: 'MANUAL_REVIEW', severity, description: description.trim(), obligationId: obligationId || undefined,
+      ownerId: ownerId || undefined,
+    }),
+    onSuccess: async finding => { await refresh(); close(); open(finding.id); },
   });
-  const project = useQuery({
-    queryKey: ['project', projectId, activeCompanyId],
-    queryFn: () => getProject(projectId),
-    enabled: Boolean(token && projectId && activeCompanyId),
-  });
-  const obligations = useQuery({
-    queryKey: ['obligations', projectId, activeCompanyId],
-    queryFn: () => listProjectObligations(projectId),
-    enabled: Boolean(token && projectId && activeCompanyId),
-  });
-  const [obligationId, setObligationId] = useState('');
-  const isAdmin =
-    user?.companies?.some(
-      (membership) =>
-        membership.companyId === activeCompanyId && membership.role === 'ADMIN',
-    ) ?? false;
-  const canEdit =
-    isAdmin ||
-    ['OWNER', 'REVIEWER', 'APPROVER'].includes(project.data?.viewerRole ?? '');
-  const canReview =
-    isAdmin ||
-    ['REVIEWER', 'APPROVER'].includes(project.data?.viewerRole ?? '');
-  if (!initializing && !token) return <Navigate to="/login" replace />;
-  return (
-    <AppShell title="Findings & actions" projectId={projectId}>
-      <div className="hz-console-content space-y-6">
-        <div>
-          <Link
-            to={`/projects/${projectId}/overview`}
-            className="text-sm text-slate-500 hover:text-sky-600"
-          >
-            ← Project overview
-          </Link>
-          <h1 className="mt-3 text-2xl font-semibold text-slate-900">
-            Findings &amp; actions
-          </h1>
-          <HelpTooltip className="mt-2" label="About findings and actions">
-            Track problems, ownership, and what needs fixing. Open work stays
-            visible until it is reviewed.
-          </HelpTooltip>
-        </div>
-        <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <h2 className="text-lg font-semibold text-slate-900">
-            Record a problem
-          </h2>
-          <div className="mt-4 space-y-3">
-            <label className="sr-only" htmlFor="finding-description">
-              Problem description
-            </label>
-            <div className="flex flex-col gap-3 sm:flex-row">
-              <input
-                id="finding-description"
-                value={description}
-                onChange={(event) => setDescription(event.target.value)}
-                placeholder="Describe the problem and what needs fixing"
-                className="min-h-10 flex-1 rounded-lg border border-slate-300 px-3 text-sm"
-              />
-              <button
-                type="button"
-                disabled={!canEdit || !description.trim() || create.isPending}
-                onClick={() => create.mutate()}
-                className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
-              >
-                {create.isPending ? 'Adding…' : 'Add problem'}
-              </button>
-            </div>
-            <label className="block text-sm text-slate-600">
-              Link a requirement (optional)
-              <select
-                aria-label="Related obligation"
-                value={obligationId}
-                onChange={(event) => setObligationId(event.target.value)}
-                className="mt-2 w-full max-w-lg rounded-lg border border-slate-300 px-3 py-2"
-              >
-                <option value="">No requirement selected</option>
-                {(obligations.data ?? []).map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.obligation.title}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-        </section>
-        <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <h2 className="text-lg font-semibold text-slate-900">
-            Problems to fix
-          </h2>
-          {findings.isLoading ? <p>Loading findings…</p> : null}
-          {findings.isError ? (
-            <button onClick={() => void findings.refetch()}>
-              Unable to load findings. Retry
-            </button>
-          ) : null}
-          <div className="mt-4 divide-y divide-slate-100">
-            {(findings.data ?? []).map((finding) => (
-              <div
-                key={finding.id}
-                className="flex flex-wrap items-start justify-between gap-4 py-4"
-              >
-                <div>
-                  <div className="flex gap-2 text-xs font-semibold uppercase tracking-wide text-slate-400">
-                    <span>{finding.severity}</span>
-                    <span>·</span>
-                    <span>{finding.source.replaceAll('_', ' ')}</span>
-                  </div>
-                  <p className="mt-1 text-sm text-slate-800">
-                    {finding.description}
-                  </p>
-                  <p className="mt-1 text-xs text-slate-500">
-                    {finding.status.replaceAll('_', ' ')} ·{' '}
-                    {finding.owner?.email ?? 'Unassigned'}
-                  </p>
-                </div>
-                <FindingWorkflow
-                  projectId={projectId}
-                  finding={finding}
-                  canEdit={canEdit}
-                  canReview={canReview}
-                />
-              </div>
-            ))}
-            {!findings.isLoading &&
-            !findings.isError &&
-            !findings.data?.length ? (
-              <p className="py-4 text-sm text-slate-500">
-                No findings recorded.
-              </p>
-            ) : null}
-          </div>
-        </section>
+  return <Dialog title="Add finding" onClose={close} busy={create.isPending}>
+    <form className="ndx-form-grid" onSubmit={event => {
+      event.preventDefault();
+      if (description.trim() && !create.isPending) create.mutate();
+    }}>
+      <label className="ndx-field ndx-wide">Problem
+        <Textarea value={description} placeholder="Describe the problem and what needs fixing" required
+          disabled={create.isPending} onChange={event => setDescription(event.target.value)} />
+      </label>
+      <label className="ndx-field ndx-wide">Related requirement
+        <Select value={obligationId} disabled={create.isPending} onChange={event => setObligationId(event.target.value)}>
+          <option value="">Link later</option>
+          {requirements.filter(item => item.status !== 'NOT_APPLICABLE').map(item =>
+            <option key={item.id} value={item.id}>{item.obligation.title}</option>)}
+        </Select>
+      </label>
+      <label className="ndx-field">Owner
+        <Select value={ownerId} disabled={create.isPending} onChange={event => setOwnerId(event.target.value)}>
+          <option value="">Unassigned</option>
+          {members.map(member => <option key={member.id} value={member.id}>{member.email}</option>)}
+        </Select>
+      </label>
+      <label className="ndx-field">Severity
+        <Select value={severity} disabled={create.isPending} onChange={event => setSeverity(event.target.value as typeof severity)}>
+          {['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].map(value => <option key={value} value={value}>{displayLabel(value)}</option>)}
+        </Select>
+      </label>
+      {create.isError && <p role="alert" className="ndx-notice ndx-wide">Could not add this finding. Try again.</p>}
+      <div className="ndx-actions ndx-wide">
+        <Button type="button" variant="outline" disabled={create.isPending} onClick={close}>Cancel</Button>
+        <Button type="submit" disabled={!description.trim() || create.isPending}>{create.isPending ? 'Adding…' : 'Add problem'}</Button>
       </div>
-    </AppShell>
-  );
+    </form>
+  </Dialog>;
+}
+
+function FindingDetail({ finding, ...data }: ComplianceData & { finding: ProjectFinding }) {
+  const { project, requirements, refresh, canEdit, canReview } = data;
+  const members = useProjectAssignees(project);
+  const requirement = requirements.find(item => item.id === finding.obligationId);
+  const update = useMutation({
+    mutationFn: (input: { ownerId?: string; obligationId?: string }) => updateProjectFinding(project.id, finding.id, input),
+    onSuccess: refresh,
+  });
+  const editable = canEdit && !closedFinding(finding);
+  return <div className="ndx-detail-body">
+    <div className="ndx-between">
+      <Status tone={findingTone(finding)}>{displayLabel(finding.status)}</Status>
+      <small>{displayLabel(finding.severity)} severity · {displayLabel(finding.source)}</small>
+    </div>
+    {editable && members.length > 0 ? <label className="ndx-field">Owner
+      <Select value={finding.owner?.id ?? ''} disabled={update.isPending} onChange={event => update.mutate({ownerId: event.target.value})}>
+        <option value="" disabled>Unassigned</option>
+        {finding.owner && !members.some(member => member.id === finding.owner?.id) && <option value={finding.owner.id}>{finding.owner.email}</option>}
+        {members.map(member => <option value={member.id} key={member.id}>{member.email}</option>)}
+      </Select>
+    </label> : <Person name={finding.owner?.email}/>}
+    {requirement ? <WorkspaceLink className="ndx-related" to={`/projects/${project.id}/requirements#requirement-${requirement.id}`}>
+      <span>{requirement.obligation.title}<small>{requirement.obligation.aiActArticle ?? requirement.obligation.legalReference}</small></span><ChevronRight size={16}/>
+    </WorkspaceLink> : finding.obligationId ? <p className="ndx-notice">
+      {finding.obligation?.obligation?.title} belongs to an earlier assessment.
+      <WorkspaceLink className="ndx-link" to={`/projects/${project.id}/classification`}>Review changes</WorkspaceLink>
+    </p> : editable && <label className="ndx-field">Link a requirement to record a fix
+      <Select value="" disabled={update.isPending} onChange={event => update.mutate({obligationId: event.target.value})}>
+        <option value="" disabled>Select a requirement</option>
+        {requirements.filter(item => item.status !== 'NOT_APPLICABLE').map(item =>
+          <option value={item.id} key={item.id}>{item.obligation.title}</option>)}
+      </Select>
+    </label>}
+    {update.isError && <p role="alert" className="ndx-notice">Could not update this finding. Try again.</p>}
+    <FindingWorkflow projectId={project.id} finding={finding} canEdit={canEdit} canReview={canReview} refresh={refresh}/>
+  </div>;
 }

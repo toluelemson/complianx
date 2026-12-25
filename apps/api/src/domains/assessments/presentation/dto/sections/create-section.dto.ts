@@ -1,4 +1,4 @@
-import { IsObject, IsString } from 'class-validator';
+import { IsBoolean, IsObject, IsOptional, IsString } from 'class-validator';
 
 export class CreateSectionDto {
   @IsString()
@@ -6,4 +6,8 @@ export class CreateSectionDto {
 
   @IsObject()
   content: Record<string, any>;
+
+  @IsOptional()
+  @IsBoolean()
+  createIfMissing?: boolean;
 }

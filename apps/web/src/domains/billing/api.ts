@@ -1,11 +1,12 @@
 import api from '@/platform/api/client';
+import type { BillingPlan, BillingUsage } from '@complianx/contracts/ai-systems';
 
 export function getBillingPlan() {
-  return api.get('/billing/plan').then((response) => response.data);
+  return api.get<BillingPlan>('/billing/plan').then((response) => response.data);
 }
 
 export function getBillingUsage() {
-  return api.get('/billing/usage').then((response) => response.data);
+  return api.get<BillingUsage & { reviewsLogged?: number }>('/billing/usage').then((response) => response.data);
 }
 
 export function createCheckout(payload: { plan: 'PRO' | 'ENTERPRISE' }) {

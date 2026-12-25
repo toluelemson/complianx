@@ -21,6 +21,7 @@ vi.mock('../api', async () => {
   return {
     ...actual,
     getAssessmentWorkspace: vi.fn(),
+    getProject: vi.fn(),
     updateAssessmentScoring: vi.fn(),
     createProjectAssessment: vi.fn(),
   };
@@ -31,6 +32,9 @@ const mockedApi = vi.mocked(api);
 describe('Project assessment scoring', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockedApi.getProject.mockResolvedValue({
+      id: 'project-1', name: 'Assessment', createdAt: '2026-01-01', viewerRole: 'OWNER',
+    });
     mockedApi.getAssessmentWorkspace.mockResolvedValue({
       id: 'assessment-1',
       status: 'CLASSIFIED',

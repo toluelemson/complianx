@@ -34,10 +34,15 @@ import {
   UpdateSystemAssetDto,
   UpdateTechnicalMeasureDto,
 } from '../../presentation/dto/traceability-model.dto';
+import { ensureRequirementCatalogueItem } from '../../../regulatory-frameworks/application/requirements/eu-ai-act-requirement-catalogue';
+import { requirementAnswers } from '../../../regulatory-frameworks/application/requirements/requirement-basis';
 import {
-  ensureRequirementCatalogueItem,
-  getEuAiActRequirement,
-} from '../../../regulatory-frameworks/application/requirements/eu-ai-act-requirement-catalogue';
+  assessmentChanges,
+  latestClassificationOrder,
+  proposedRequirements,
+  requirementRole,
+} from './assessment-changes';
+import type { AssessmentChanges } from '@complianx/contracts/ai-systems';
 import { hasVerifiedSupportingEvidence } from '../../../ai-systems/application/projects/workflow-freshness';
 
 @Injectable()
@@ -65,7 +70,9 @@ export class AssessmentsService {
           status: AssessmentStatus.DRAFT,
         },
         orderBy: { updatedAt: 'desc' },
-        include: { packVersion: { select: { version: true } } },
+        include: {
+          packVersion: { select: { version: true, questionPack: true } },
+        },
       });
       if (existingDraft) return existingDraft;
       const assessment = await tx.assessment.create({
@@ -75,7 +82,9 @@ export class AssessmentsService {
           createdById: userId,
           answers: {},
         },
-        include: { packVersion: { select: { version: true } } },
+        include: {
+          packVersion: { select: { version: true, questionPack: true } },
+        },
       });
       await this.audit.record(
         {
@@ -111,11 +120,13 @@ export class AssessmentsService {
     userId: string,
     companyId: string,
     answers: Record<string, unknown>,
+    parentProjectId?: string,
   ) {
     const assessment = await this.getAuthorized(
       assessmentId,
       userId,
       companyId,
+      parentProjectId,
     );
     if (assessment.status === AssessmentStatus.FINALIZED) {
       throw new ConflictException('A finalized assessment cannot be edited');
@@ -127,9 +138,12 @@ export class AssessmentsService {
     if (entries.length !== Object.keys(answers).length) {
       throw new NotFoundException('Invalid assessment question key');
     }
-    const updated = await this.prisma.$transaction(async (tx) => {
+    const updated = await this.mutate(async (tx) => {
       const updated = await tx.assessment.update({
-        where: { id: assessment.id },
+        where: {
+          id: assessment.id,
+          status: { not: AssessmentStatus.FINALIZED },
+        },
         data: {
           answers: answers as Prisma.InputJsonValue,
           status: AssessmentStatus.DRAFT,
@@ -183,14 +197,26 @@ export class AssessmentsService {
     return updated;
   }
 
-  async listAnswers(assessmentId: string, userId: string, companyId: string) {
+  async listAnswers(
+    assessmentId: string,
+    userId: string,
+    companyId: string,
+    parentProjectId?: string,
+  ) {
     const assessment = await this.getAuthorized(
       assessmentId,
       userId,
       companyId,
+      parentProjectId,
     );
+    const answers = assessment.answers;
     return this.prisma.assessmentAnswer.findMany({
-      where: { assessmentId: assessment.id },
+      where: {
+        assessmentId: assessment.id,
+        ...(answers && typeof answers === 'object' && !Array.isArray(answers)
+          ? { questionKey: { in: Object.keys(answers) } }
+          : {}),
+      },
       select: {
         id: true,
         questionKey: true,
@@ -203,37 +229,62 @@ export class AssessmentsService {
     });
   }
 
-  async classify(assessmentId: string, userId: string, companyId: string) {
-    const assessment = await this.getAuthorized(
+  async classify(
+    assessmentId: string,
+    userId: string,
+    companyId: string,
+    parentProjectId?: string,
+  ) {
+    const authorized = await this.getAuthorized(
       assessmentId,
       userId,
       companyId,
+      parentProjectId,
     );
-    if (assessment.status === AssessmentStatus.FINALIZED) {
-      throw new ConflictException(
-        'A finalized assessment cannot be reclassified',
+    await this.authorizeMutation(authorized.projectId, userId, companyId);
+    return this.mutate(async (tx) => {
+      const assessment = await tx.assessment.findFirst({
+        where: {
+          id: assessmentId,
+          projectId: authorized.projectId,
+          project: { companyId },
+        },
+        include: { packVersion: true },
+      });
+      if (!assessment) throw new NotFoundException('Assessment not found');
+      if (assessment.status === AssessmentStatus.FINALIZED) {
+        throw new ConflictException(
+          'A finalized assessment cannot be reclassified',
+        );
+      }
+      const answers =
+        assessment.answers &&
+        typeof assessment.answers === 'object' &&
+        !Array.isArray(assessment.answers)
+          ? Object.entries(assessment.answers).map(
+              ([questionKey, normalizedJson]) => ({
+                questionKey,
+                normalizedJson,
+              }),
+            )
+          : [];
+      if (!answers.length)
+        throw new NotFoundException('Assessment has no answers');
+      const result = this.classification.evaluateAnswers(
+        answers,
+        assessment.packVersion,
       );
-    }
-    await this.authorizeMutation(assessment.projectId, userId, companyId);
-    const answers =
-      assessment.answers &&
-      typeof assessment.answers === 'object' &&
-      !Array.isArray(assessment.answers)
-        ? Object.entries(assessment.answers as Record<string, unknown>).map(
-            ([questionKey, normalizedJson]) => ({
-              questionKey,
-              normalizedJson,
-            }),
-          )
-        : [];
-    if (!answers.length) {
-      throw new NotFoundException('Assessment has no answers');
-    }
-    const result = this.classification.evaluateAnswers(
-      answers,
-      assessment.packVersion,
-    );
-    const classification = await this.prisma.$transaction(async (tx) => {
+      const requirements = proposedRequirements(result);
+      const changes = await assessmentChanges(
+        tx,
+        assessment.projectId,
+        companyId,
+        assessment,
+        requirements,
+      );
+      const snapshot = changes
+        ? { ...result, requirementChanges: changes }
+        : result;
       await tx.assessment.update({
         where: { id: assessment.id },
         data: { status: AssessmentStatus.CLASSIFIED },
@@ -242,7 +293,7 @@ export class AssessmentsService {
         data: {
           assessmentId: assessment.id,
           category: String(result.result_kind),
-          resultSnapshot: result as Prisma.InputJsonValue,
+          resultSnapshot: snapshot as Prisma.InputJsonValue,
           reasoningTrace: result.reasoning_trace as Prisma.InputJsonValue,
           legalReferences: result.legal_references as Prisma.InputJsonValue,
           ambiguityFlags: result.ambiguity_flags as Prisma.InputJsonValue,
@@ -267,36 +318,23 @@ export class AssessmentsService {
         assessment.projectId,
         assessment.packVersionId,
         classification.id,
-        result,
+        requirements,
+        changes,
       );
-      const obligations = await tx.aiSystemObligation.findMany({
-        where: { projectId: assessment.projectId },
-        include: { obligation: { select: { catalogueId: true } } },
-      });
-      for (const obligation of obligations) {
-        await tx.assessmentRequirementRow.upsert({
-          where: {
-            assessmentId_obligationId: {
-              assessmentId: assessment.id,
-              obligationId: obligation.id,
-            },
-          },
-          create: {
-            assessmentId: assessment.id,
-            obligationId: obligation.id,
-            requirementId: obligation.obligation.catalogueId,
-            state: obligation.status,
-          },
-          update: { state: obligation.status },
-        });
-      }
+      await this.updateRequirementRows(
+        tx,
+        assessment.id,
+        assessment.projectId,
+        classification.id,
+        changes,
+      );
       await tx.assessmentChangeLog.create({
         data: {
           assessmentId: assessment.id,
           versionNumber: assessment.versionNumber,
           action: 'CLASSIFIED',
           actorId: userId,
-          snapshot: result as Prisma.InputJsonValue,
+          snapshot: snapshot as Prisma.InputJsonValue,
         },
       });
       await this.audit.record(
@@ -319,7 +357,6 @@ export class AssessmentsService {
       );
       return classification;
     });
-    return classification;
   }
 
   async classifyProjectIntake(
@@ -368,13 +405,41 @@ export class AssessmentsService {
       allowApprover: true,
       allowCompanyMember: true,
     });
-    return this.prisma.classificationResult.findFirst({
+    const result = await this.prisma.classificationResult.findFirst({
       where: { assessment: { projectId } },
-      orderBy: { createdAt: 'desc' },
+      orderBy: latestClassificationOrder,
       include: {
-        assessment: { include: { packVersion: { select: { version: true } } } },
+        assessment: {
+          include: {
+            packVersion: {
+              select: {
+                version: true,
+                questionPack: true,
+                legalRegistry: true,
+              },
+            },
+          },
+        },
       },
     });
+    if (!result) return null;
+    const draft = await this.prisma.assessment.findFirst({
+      where: {
+        projectId,
+        status: AssessmentStatus.DRAFT,
+        OR: [
+          { id: result.assessmentId },
+          { createdAt: { gte: result.createdAt } },
+        ],
+      },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        answers: true,
+        packVersion: { select: { version: true, questionPack: true } },
+      },
+    });
+    return { ...result, draft };
   }
 
   async getWorkspace(projectId: string, userId: string, companyId: string) {
@@ -1128,11 +1193,13 @@ export class AssessmentsService {
     userId: string,
     companyId: string,
     dto: UpdateAssessmentScoringDto,
+    parentProjectId?: string,
   ) {
     const assessment = await this.getAuthorized(
       assessmentId,
       userId,
       companyId,
+      parentProjectId,
     );
     if (assessment.status === AssessmentStatus.FINALIZED) {
       throw new ConflictException('A finalized assessment cannot be rescored');
@@ -1236,10 +1303,27 @@ export class AssessmentsService {
       });
       if (!project) throw new NotFoundException('Project not found');
       const classification = await tx.classificationResult.findFirst({
-        where: { id: classificationId, assessment: { projectId } },
+        where: { assessment: { projectId } },
+        orderBy: latestClassificationOrder,
+        include: { assessment: { select: { status: true } } },
       });
-      if (!classification)
+      if (!classification || classification.id !== classificationId)
         throw new NotFoundException('Classification not found');
+      const newDraft = await tx.assessment.findFirst({
+        where: {
+          projectId,
+          status: AssessmentStatus.DRAFT,
+          createdAt: { gte: classification.createdAt },
+        },
+        select: { id: true },
+      });
+      if (
+        classification.assessment?.status === AssessmentStatus.DRAFT ||
+        newDraft
+      )
+        throw new ConflictException(
+          'Finish the draft before reviewing this classification',
+        );
       if (dto.status === 'OVERRIDDEN' && !dto.overrideCategory) {
         throw new NotFoundException('An override category is required');
       }
@@ -1288,11 +1372,48 @@ export class AssessmentsService {
 
   async listObligations(projectId: string, userId: string, companyId: string) {
     await this.authorizeProject(projectId, userId, companyId);
+    const latest = await this.prisma.classificationResult.findFirst({
+      where: { assessment: { projectId } },
+      orderBy: latestClassificationOrder,
+      select: {
+        id: true,
+        inputFacts: true,
+        resultSnapshot: true,
+        assessment: {
+          select: {
+            answers: true,
+            status: true,
+            packVersion: { select: { questionPack: true } },
+          },
+        },
+      },
+    });
     const obligations = await this.prisma.aiSystemObligation.findMany({
-      where: { projectId },
+      where: {
+        projectId,
+        ...(latest
+          ? {
+              OR: [
+                { classificationResultId: null },
+                { classificationResultId: latest.id },
+              ],
+            }
+          : {}),
+      },
       include: {
         obligation: { include: { catalogue: true } },
         owner: { select: { id: true, email: true } },
+        evidence: {
+          where: {
+            OR: [{ artifact: { projectId } }, { document: { projectId } }],
+          },
+          select: {
+            id: true,
+            linkType: true,
+            artifactId: true,
+            documentId: true,
+          },
+        },
         actions: {
           include: { owner: { select: { id: true, email: true } } },
           orderBy: { createdAt: 'asc' },
@@ -1300,10 +1421,39 @@ export class AssessmentsService {
       },
       orderBy: { createdAt: 'asc' },
     });
-    return obligations.map((obligation) => ({
-      ...obligation,
-      obligation: canonicalRequirement(obligation.obligation),
-    }));
+    const snapshot = latest?.resultSnapshot as
+      | { requirementChanges?: AssessmentChanges }
+      | undefined;
+    const changes = snapshot?.requirementChanges?.requirements;
+    return obligations.map((obligation) => {
+      const role = requirementRole(obligation.obligation.catalogueId);
+      const current = latest && obligation.classificationResultId === latest.id;
+      const change =
+        current && Array.isArray(changes)
+          ? changes.find(
+              (item) =>
+                item.catalogueId === obligation.obligation.catalogueId &&
+                item.kind === 'CHANGED',
+            )
+          : undefined;
+      const answers =
+        latest && obligation.classificationResultId === latest.id && role
+          ? requirementAnswers(role, {
+              answers:
+                latest.inputFacts ??
+                (latest.assessment.status === 'DRAFT'
+                  ? null
+                  : latest.assessment.answers),
+              questionPack: latest.assessment.packVersion.questionPack,
+            })
+          : [];
+      return {
+        ...obligation,
+        answers,
+        change,
+        obligation: canonicalRequirement(obligation.obligation),
+      };
+    });
   }
 
   async getObligationTraceability(
@@ -1367,10 +1517,12 @@ export class AssessmentsService {
       include: { actor: { select: { id: true, email: true } } },
       orderBy: { createdAt: 'desc' },
     });
-    const approvalEvent = approvalEvents.find((event) => {
-      const snapshot = event.afterSnapshot as Record<string, unknown> | null;
-      return snapshot?.approvalState === 'APPROVED';
-    });
+    const approvalEvent =
+      obligation.approvalState === 'APPROVED' &&
+      approvalEvents.find((event) => {
+        const snapshot = event.afterSnapshot as Record<string, unknown> | null;
+        return snapshot?.approvalState === 'APPROVED';
+      });
     const closureEvidenceIds = obligation.actions
       .map((action) => action.closureEvidenceId)
       .filter((id): id is string => Boolean(id));
@@ -1552,6 +1704,32 @@ export class AssessmentsService {
         where: { id: findingId, projectId },
       });
       if (!existing) throw new NotFoundException('Finding not found');
+      if (dto.obligationId !== undefined) {
+        if (existing.obligationId && existing.obligationId !== dto.obligationId)
+          throw new ConflictException(
+            'This finding already has a linked requirement',
+          );
+        const requirement = await tx.aiSystemObligation.findFirst({
+          where: {
+            id: dto.obligationId,
+            projectId,
+            status: { not: 'NOT_APPLICABLE' },
+          },
+          select: { classificationResultId: true },
+        });
+        if (!requirement) throw new NotFoundException('Requirement not found');
+        if (requirement.classificationResultId) {
+          const current = await tx.classificationResult.findFirst({
+            where: { assessment: { projectId } },
+            orderBy: latestClassificationOrder,
+            select: { id: true },
+          });
+          if (current?.id !== requirement.classificationResultId)
+            throw new ConflictException(
+              'Select a requirement from the current assessment',
+            );
+        }
+      }
       const transitions: Record<FindingStatus, FindingStatus[]> = {
         OPEN: ['ACKNOWLEDGED'],
         ACKNOWLEDGED: ['IN_REMEDIATION'],
@@ -1620,6 +1798,7 @@ export class AssessmentsService {
       const finding = await tx.finding.update({
         where: { id: findingId },
         data: {
+          obligationId: dto.obligationId,
           status: dto.status,
           severity: dto.severity,
           description: dto.description,
@@ -1667,6 +1846,26 @@ export class AssessmentsService {
         where: { id: obligationId, projectId },
       });
       if (!existing) throw new NotFoundException('Obligation not found');
+      if (
+        dto.expectedClassificationId &&
+        dto.expectedClassificationId !== existing.classificationResultId
+      ) {
+        throw new ConflictException(
+          'This assessment changed. Reload the requirement and check the new answers before saving.',
+        );
+      }
+      if (existing.classificationResultId) {
+        const latest = await tx.classificationResult.findFirst({
+          where: { assessment: { projectId } },
+          orderBy: latestClassificationOrder,
+          select: { id: true },
+        });
+        if (latest?.id !== existing.classificationResultId) {
+          throw new ConflictException(
+            'This requirement belongs to a previous assessment. Refresh the requirements list.',
+          );
+        }
+      }
       if (
         dto.approvalState === 'APPROVED' ||
         dto.approvalState === 'CHANGES_REQUESTED' ||
@@ -1897,11 +2096,17 @@ export class AssessmentsService {
     });
   }
 
-  async get(assessmentId: string, userId: string, companyId: string) {
+  async get(
+    assessmentId: string,
+    userId: string,
+    companyId: string,
+    parentProjectId?: string,
+  ) {
     const assessment = await this.getAuthorized(
       assessmentId,
       userId,
       companyId,
+      parentProjectId,
     );
     return assessment;
   }
@@ -1910,9 +2115,10 @@ export class AssessmentsService {
     assessmentId: string,
     userId: string,
     companyId: string,
+    parentProjectId?: string,
   ) {
     const assessment = await this.prisma.assessment.findUnique({
-      where: { id: assessmentId },
+      where: { id: assessmentId, projectId: parentProjectId },
       include: {
         packVersion: true,
         classifications: { orderBy: { createdAt: 'desc' } },
@@ -2037,23 +2243,14 @@ export class AssessmentsService {
     projectId: string,
     packVersionId: string,
     classificationResultId: string,
-    result: Record<string, unknown>,
+    requirements: ReturnType<typeof proposedRequirements>,
+    changes?: AssessmentChanges,
   ) {
-    const obligations = Array.isArray(result.obligations)
-      ? result.obligations.filter(
-          (item): item is Record<string, unknown> =>
-            typeof item === 'object' && item !== null,
-        )
-      : [];
-    for (const item of obligations) {
-      const role = typeof item.role === 'string' ? item.role : 'general';
-      const catalogue = getEuAiActRequirement(role);
+    for (const {
+      catalogue,
+      reason: applicabilityReason,
+    } of requirements.values()) {
       await ensureRequirementCatalogueItem(tx, catalogue);
-      const applicabilityReason = String(
-        typeof item.title === 'string'
-          ? item.title
-          : 'Materialized from the latest EU AI Act classification.',
-      );
       const obligation = await tx.obligation.upsert({
         where: {
           packVersionId_key: { packVersionId, key: catalogue.key },
@@ -2081,15 +2278,20 @@ export class AssessmentsService {
           verificationMethod: catalogue.verificationMethod,
         },
       });
-      await tx.aiSystemObligation.updateMany({
-        where: {
-          projectId,
-          obligationId: obligation.id,
-          classificationResultId: { not: null },
-          approvalState: 'APPROVED',
-        },
-        data: { status: 'UNDER_REVIEW', approvalState: 'READY_FOR_REVIEW' },
-      });
+      const change = changes?.requirements.find(
+        (item) => item.catalogueId === catalogue.id,
+      );
+      // Reusing a row that was removed and later added must never revive its old approval.
+      if (change?.kind !== 'UNCHANGED') {
+        await tx.aiSystemObligation.updateMany({
+          where: {
+            projectId,
+            obligationId: obligation.id,
+            approvalState: 'APPROVED',
+          },
+          data: { status: 'UNDER_REVIEW', approvalState: 'READY_FOR_REVIEW' },
+        });
+      }
       await tx.aiSystemObligation.upsert({
         where: {
           projectId_obligationId: { projectId, obligationId: obligation.id },
@@ -2105,6 +2307,88 @@ export class AssessmentsService {
           classificationResultId,
           applicabilityReason,
         },
+      });
+    }
+  }
+
+  private async updateRequirementRows(
+    tx: Prisma.TransactionClient,
+    assessmentId: string,
+    projectId: string,
+    classificationResultId: string,
+    changes?: AssessmentChanges,
+  ) {
+    const active = await tx.aiSystemObligation.findMany({
+      where: {
+        projectId,
+        OR: [{ classificationResultId: null }, { classificationResultId }],
+      },
+      include: { obligation: { select: { catalogueId: true } } },
+    });
+    const priorRows = changes
+      ? await tx.assessmentRequirementRow.findMany({
+          where: {
+            assessment: {
+              classifications: {
+                some: { id: changes.previousClassificationId },
+              },
+            },
+            obligation: { projectId },
+          },
+        })
+      : [];
+    const prior = new Map(priorRows.map((row) => [row.obligationId, row]));
+    const changed = new Set(
+      changes?.requirements
+        .filter((item) => item.kind !== 'UNCHANGED')
+        .map((item) => item.catalogueId),
+    );
+    for (const item of active) {
+      const requirementId = item.obligation.catalogueId;
+      const previous = prior.get(item.id);
+      const retain = previous && !changed.has(requirementId);
+      const values = retain
+        ? {
+            state: previous.state,
+            score: previous.score,
+            rationale: previous.rationale,
+            weight: previous.weight,
+            evidenceLinks: previous.evidenceLinks ?? Prisma.DbNull,
+          }
+        : {
+            state: item.status,
+            score: null,
+            rationale: null,
+            evidenceLinks: Prisma.DbNull,
+          };
+      await tx.assessmentRequirementRow.upsert({
+        where: {
+          assessmentId_obligationId: { assessmentId, obligationId: item.id },
+        },
+        create: {
+          assessmentId,
+          obligationId: item.id,
+          requirementId,
+          ...values,
+        },
+        update: values,
+      });
+    }
+    if (changes) {
+      // In-place edits can leave earlier scoring rows on the same draft.
+      await tx.assessmentRequirementRow.updateMany({
+        where: {
+          assessmentId,
+          obligationId: { notIn: active.map((item) => item.id) },
+        },
+        data: { state: 'NOT_APPLICABLE' },
+      });
+      const rows = await tx.assessmentRequirementRow.findMany({
+        where: { assessmentId },
+      });
+      await tx.assessment.update({
+        where: { id: assessmentId },
+        data: { coverageScore: calculateCoverageScore(rows) },
       });
     }
   }

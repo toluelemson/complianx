@@ -2,13 +2,17 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { useAuth } from '@/app/providers/AuthContext';
-import type { ObligationEvidenceLink } from '../api';
+import type { ObligationEvidenceLink, ProjectObligation } from '../api';
 import { getObligationTraceability } from '../api';
 import { summarizeRequirementWorkflow } from '../lib/requirement-workflow';
+import { AnswerChanges } from './AssessmentChanges';
 
 type Requirement = {
   id: string;
   status: string;
+  answers?: ProjectObligation['answers'];
+  change?: ProjectObligation['change'];
+  applicabilityReason?: string | null;
   approvalState: string;
   obligation: { title: string; legalReference?: string | null };
 };
@@ -35,52 +39,92 @@ export function RequirementTraceability({
     queryFn: () => getObligationTraceability(projectId, requirement.id),
   });
   const summary = summarizeRequirementWorkflow(requirement, evidence);
-  const actionHref = getActionHref(projectId, summary.action, evidence);
   const includedPackages =
     trace.data?.packageInclusion.filter((item) => item.included) ?? [];
 
   return (
     <>
-      <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm text-slate-600">
-          Evidence:{' '}
-          <span className="font-semibold text-slate-800">
-            {summary.evidenceLabel}
-          </span>{' '}
-          · Review:{' '}
-          <span className="font-semibold text-slate-800">
-            {summary.reviewLabel}
-          </span>
-        </p>
+      {(Boolean(requirement.answers?.length) ||
+        requirement.applicabilityReason) && (
+        <section className="space-y-2 text-sm [overflow-wrap:anywhere]">
+          <h3 className="font-semibold text-slate-900">Why it applies</h3>
+          {requirement.applicabilityReason && (
+            <p className="text-slate-700">{requirement.applicabilityReason}</p>
+          )}
+          {requirement.answers
+            ?.filter(
+              (input) =>
+                !requirement.change?.answers.some(
+                  (changed) => changed.key === input.key,
+                ),
+            )
+            .map((input) => (
+              <dl key={input.key} className="rounded-md bg-slate-50 p-3">
+                <dt className="text-slate-600">{input.question}</dt>
+                <dd className="mt-1 font-medium text-slate-900">
+                  {input.answer}
+                </dd>
+              </dl>
+            ))}
+        </section>
+      )}
+      {requirement.change && (
+        <section className="space-y-2 text-sm [overflow-wrap:anywhere]">
+          <h3 className="font-semibold text-slate-900">What changed</h3>
+          {requirement.change.reason !== requirement.applicabilityReason && (
+            <p className="text-slate-700">{requirement.change.reason}</p>
+          )}
+          <AnswerChanges answers={requirement.change.answers} />
+          {requirement.change.previouslyApproved &&
+            requirement.approvalState !== 'APPROVED' && (
+              <p className="font-semibold text-amber-800">
+                Approval needs another review
+              </p>
+            )}
+        </section>
+      )}
+      <div className="flex flex-wrap items-center gap-4 text-sm font-medium">
         <button
           type="button"
+          aria-expanded={open}
           onClick={() => setOpen((value) => !value)}
-          className="text-sm font-semibold text-slate-600 hover:text-sky-700"
+          className="text-slate-700 underline underline-offset-4 hover:text-sky-700"
         >
           {open ? 'Hide audit trail' : 'See audit trail'}
         </button>
-        <Link
-          to={actionHref}
-          className="rounded-lg bg-slate-900 px-3 py-2 text-sm font-semibold text-white"
-        >
-          {summary.action} →
-        </Link>
+        {summary.action === 'Check package' && (
+          <Link
+            className="text-slate-700 underline underline-offset-4"
+            to={`/projects/${projectId}/compliance-package`}
+          >
+            Check package
+          </Link>
+        )}
+        {summary.action === 'View basis' && (
+          <Link
+            className="text-slate-700 underline underline-offset-4"
+            to={`/projects/${projectId}/classification`}
+          >
+            View assessment
+          </Link>
+        )}
       </div>
-      {evidence.length === 0 ? (
-        <div className="mt-3 rounded-lg border border-sky-100 bg-sky-50 p-3 text-sm text-sky-950">
-          <p className="font-semibold">Suggested evidence</p>
-          <p className="mt-1">
-            {getEvidenceSuggestion(requirement.obligation.title)}
-          </p>
-        </div>
-      ) : null}
       {open ? (
         <div className="mt-4 rounded-xl bg-slate-50 p-4 text-sm">
           {trace.isLoading ? (
             <p className="text-slate-500">Loading requirement proof…</p>
           ) : null}
           {trace.isError ? (
-            <p className="text-rose-600">We could not load the details.</p>
+            <p role="alert" className="text-rose-700">
+              Could not load the audit trail.{' '}
+              <button
+                type="button"
+                className="underline"
+                onClick={() => void trace.refetch()}
+              >
+                Retry
+              </button>
+            </p>
           ) : null}
           {trace.data ? (
             <div className="space-y-4">
@@ -156,21 +200,6 @@ export function RequirementTraceability({
   );
 }
 
-function getEvidenceSuggestion(title: string) {
-  const normalized = title.toLowerCase();
-  if (normalized.includes('human oversight'))
-    return 'Upload a human-oversight procedure, escalation path, or operator training record.';
-  if (normalized.includes('risk'))
-    return 'Upload the latest risk assessment, mitigation register, or approval record.';
-  if (normalized.includes('data'))
-    return 'Upload a data governance policy, dataset assessment, or data-quality report.';
-  if (normalized.includes('accuracy') || normalized.includes('testing'))
-    return 'Upload a validation plan, evaluation report, or test results.';
-  if (normalized.includes('technical documentation'))
-    return 'Upload a model card, architecture note, or system design document.';
-  return 'Upload a policy, process record, test result, or approval that demonstrates this requirement in practice.';
-}
-
 function Stage({ label, value }: { label: string; value: string }) {
   return (
     <div className="rounded-lg border border-slate-200 bg-white p-3">
@@ -180,25 +209,4 @@ function Stage({ label, value }: { label: string; value: string }) {
       <p className="mt-1 text-sm font-medium text-slate-800">{value}</p>
     </div>
   );
-}
-
-function getActionHref(
-  projectId: string,
-  action: string,
-  evidence: ObligationEvidenceLink[],
-) {
-  if (action === 'Review evidence') {
-    return `/projects/${projectId}/compliance-workspace`;
-  }
-  if (action === 'Replace evidence') {
-    const artifact = evidence.find(
-      (link) => link.artifact?.status === 'REJECTED',
-    )?.artifact;
-    return `/projects/${projectId}/evidence${artifact ? `#evidence-${artifact.id}` : ''}`;
-  }
-  if (action === 'Check package')
-    return `/projects/${projectId}/compliance-package`;
-  if (action === 'View basis') return `/projects/${projectId}/classification`;
-  if (action === 'Add evidence') return `/projects/${projectId}/evidence`;
-  return `/projects/${projectId}/compliance-workspace`;
 }

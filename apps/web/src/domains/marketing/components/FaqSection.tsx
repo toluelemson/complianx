@@ -29,7 +29,7 @@ const FAQ_ITEMS = [
   {
     question: 'What do you need from us to start?',
     answer:
-      'Just a short description of your AI system, what data you use, and your use case or product flow. We handle the rest.',
+      'Start with a description of your AI system, its data and intended use. The workspace helps you identify and organise the remaining evidence.',
   },
   {
     question: 'Is this compliant with the EU AI Act?',
@@ -49,12 +49,12 @@ const FAQ_ITEMS = [
   {
     question: 'Can you handle urgent requests?',
     answer:
-      'Yes. We offer priority delivery within 24 hours for urgent compliance needs.',
+      'Contact our team about urgent requirements. Delivery timing depends on the system, available evidence, and agreed scope.',
   },
   {
     question: 'How much does it cost?',
     answer:
-      'The classification questionnaire is free. Plans start at €49/month. Done-for-you support starts at €2,500.',
+      'The classification questionnaire is free. Pro is €149 per workspace per month. Done-for-you support starts at €2,500.',
   },
   {
     question: 'Is this a one-time service or ongoing?',
@@ -69,7 +69,7 @@ const FAQ_ITEMS = [
   {
     question: 'What happens after delivery?',
     answer:
-      'You receive structured documents in PDF or Docx format, ready for audits, internal use, or regulators, with optional support for updates or extensions.',
+      'You can export available documents in PDF or DOCX format, and supporting records once approval checks pass.',
   },
   {
     question: 'How do we get started?',
@@ -86,11 +86,12 @@ export function FaqSection() {
   return (
     <section
       data-nav-theme="light"
+      aria-labelledby="marketing-faq-heading"
       className="relative overflow-hidden bg-[var(--cx-canvas)] px-5 py-20 sm:px-8 lg:px-10"
     >
       <div className="mx-auto max-w-3xl">
         <div className="text-center">
-          <h2 className="animate-enter-up text-4xl font-semibold tracking-tight text-slate-950 sm:text-5xl">
+          <h2 id="marketing-faq-heading" className="animate-enter-up text-4xl font-semibold tracking-tight text-slate-950 sm:text-5xl">
             Questions?
           </h2>
         </div>
@@ -109,6 +110,7 @@ export function FaqSection() {
                   onClick={() => setOpenIndex(isOpen ? null : index)}
                   className="flex w-full items-center justify-between gap-6 px-6 py-5 text-left sm:px-7 sm:py-6"
                   aria-expanded={isOpen}
+                  aria-controls={`marketing-faq-answer-${index}`}
                 >
                   <span className="text-lg font-semibold tracking-[-0.02em] text-slate-900 sm:text-[1.35rem]">
                     {item.question}
@@ -121,6 +123,8 @@ export function FaqSection() {
                 </button>
 
                 <div
+                  id={`marketing-faq-answer-${index}`}
+                  aria-hidden={!isOpen}
                   className="grid overflow-hidden transition-[grid-template-rows,opacity] duration-300 ease-out"
                   style={{
                     gridTemplateRows: isOpen ? '1fr' : '0fr',
@@ -145,7 +149,8 @@ export function FaqSection() {
         <div className="mt-8 flex justify-center">
           <button
             type="button"
-            onClick={() => setShowAll((value) => !value)}
+            onClick={() => { if (showAll && openIndex !== null && openIndex > 2) setOpenIndex(0); setShowAll(value => !value); }}
+            aria-expanded={showAll}
             className="inline-flex items-center justify-center rounded-[var(--cx-radius)] bg-[var(--cx-brand)] px-6 py-3 text-sm font-semibold text-white transition duration-300 hover:bg-[var(--cx-brand-hover)]"
           >
             {showAll ? 'Show fewer' : 'More questions'}

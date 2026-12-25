@@ -1,6 +1,7 @@
 export interface CreateSectionCommand {
   name: string;
   content: Record<string, unknown>;
+  createIfMissing?: boolean;
 }
 
 export interface UpdateSectionCommand {

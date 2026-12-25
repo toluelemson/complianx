@@ -1,17 +1,13 @@
-import { Link, Navigate, useParams } from 'react-router-dom';
+import { useState, type FormEvent } from 'react';
+import { Navigate, useNavigate, useParams } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { isAxiosError } from 'axios';
-import { useQuery } from '@tanstack/react-query';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { AppShell } from '@/app/layout/AppShell';
 import { useAuth } from '@/app/providers/AuthContext';
-import { HelpTooltip } from '@/shared/components/ui/help-tooltip';
-import type { ProjectDetail } from '@complianx/contracts/ai-systems';
-import {
-  getOrganizationProfile,
-  getProject,
-  updateOrganizationProfile,
-  updateProject,
-} from '../api';
+import { Button } from '@/shared/components/ui/button';
+import { Input } from '@/shared/components/ui/input';
+import { OrganizationContext, SystemProfileForm, type NewProjectFormValues } from '../components/SystemProfileForm';
+import { getOrganizationProfile, getProject, updateOrganizationProfile, updateProject } from '../api';
 
 const organizationFields = [
   ['legalName', 'Legal name'],
@@ -19,220 +15,111 @@ const organizationFields = [
   ['industry', 'Industry'],
   ['address', 'Address'],
   ['contactEmail', 'Contact email'],
-];
-const systemFields = [
-  ['description', 'System summary'],
-  ['businessPurpose', 'Why it helps the business'],
-  ['intendedUse', 'What it does'],
-  ['intendedUsers', 'Who uses it'],
-  ['affectedPersons', 'Who it affects'],
-  ['deploymentGeography', 'Where it is used'],
-  ['lifecycleStage', 'Current stage'],
-];
-const coreSystemFieldKeys = new Set([
-  'intendedUse',
-  'deploymentGeography',
-  'lifecycleStage',
-]);
-const coreOrganizationFieldKeys = new Set(['legalName', 'industry']);
+] as const;
 
-export default function ProjectProfilePage({
-  organization: organizationProp = false,
-}: {
-  organization?: boolean;
-}) {
-  const { projectId = '', profileKey = 'ai-system-profile' } = useParams<{
-    projectId: string;
-    profileKey: string;
-  }>();
-  const organization =
-    organizationProp || profileKey === 'organization-profile';
+function errorMessage(error: unknown) {
+  if (!error) return undefined;
+  const message = isAxiosError<{ message?: string | string[] }>(error) ? error.response?.data?.message : undefined;
+  return (Array.isArray(message) ? message.join(' ') : message) || 'Unable to save profile. Please try again.';
+}
+
+export default function ProjectProfilePage({ organization = false }: { organization?: boolean }) {
+  const { projectId = '', profileKey } = useParams();
   const { token, initializing, activeCompanyId } = useAuth();
-  const query = useQuery<ProjectDetail>({
+  const legacyOrganization = organization || profileKey === 'organization-profile';
+  if (!initializing && !token) return <Navigate to="/login" replace />;
+  return (
+    <AppShell projectId={projectId}>
+      <ProfileBody key={activeCompanyId + ':' + projectId} projectId={projectId} organization={legacyOrganization}/>
+    </AppShell>
+  );
+}
+
+function ProfileBody({ projectId, organization }: { projectId: string; organization: boolean }) {
+  const { activeCompanyId, user } = useAuth();
+  const client = useQueryClient();
+  const navigate = useNavigate();
+  const [submitted, setSubmitted] = useState(false);
+  const project = useQuery({
     queryKey: ['project', projectId, activeCompanyId],
-    enabled: Boolean(token && projectId && activeCompanyId),
+    enabled: Boolean(activeCompanyId && projectId && !organization),
     queryFn: () => getProject(projectId),
   });
-  const organizationQuery = useQuery({
-    queryKey: ['company', activeCompanyId, 'profile'],
-    enabled: Boolean(token && activeCompanyId && organization),
+  const profile = useQuery({
+    queryKey: ['organizationProfile', activeCompanyId],
+    enabled: Boolean(activeCompanyId),
     queryFn: getOrganizationProfile,
   });
-  const client = useQueryClient();
   const save = useMutation({
-    mutationFn: (payload: Record<string, string>) =>
-      organization
-        ? updateOrganizationProfile(payload)
-        : updateProject(projectId, {
-            name: query.data?.name ?? '',
-            ...payload,
-          }),
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: ['project', projectId] });
-      void client.invalidateQueries({ queryKey: ['company', activeCompanyId] });
+    mutationFn: ({ values }: { values: NewProjectFormValues; continueToAssessment: boolean }) =>
+      updateProject(projectId, values),
+    onSuccess: (result, { continueToAssessment }) => {
+      if (result?.id === projectId) client.setQueryData(['project', projectId, activeCompanyId], result);
+      void Promise.all([
+        ['project', projectId, activeCompanyId],
+        ['projects', activeCompanyId],
+        ['preliminaryClassification', projectId, activeCompanyId],
+        ['project-workflow-summary', projectId, activeCompanyId],
+      ].map(queryKey => client.invalidateQueries({ queryKey })));
+      setSubmitted(true);
+      if (continueToAssessment) navigate(`/projects/${projectId}/classification`);
     },
   });
-  if (!initializing && !token) return <Navigate to="/login" replace />;
-  const primaryFields = organization
-    ? organizationFields.filter(([key]) => coreOrganizationFieldKeys.has(key))
-    : systemFields.filter(([key]) => coreSystemFieldKeys.has(key));
-  const additionalFields = (
-    organization ? organizationFields : systemFields
-  ).filter(([key]) =>
-    organization
-      ? !coreOrganizationFieldKeys.has(key)
-      : !coreSystemFieldKeys.has(key),
-  );
-  const profile = organization ? organizationQuery.data : query.data;
-  const profileQuery = organization ? organizationQuery : query;
-  const responseMessage = isAxiosError<{ message?: string | string[] }>(
-    save.error,
-  )
-    ? save.error.response?.data?.message
-    : undefined;
-  const saveError = Array.isArray(responseMessage)
-    ? responseMessage.join(' ')
-    : responseMessage;
+  const saveOrganization = useMutation({
+    mutationFn: (values: Record<string, string>) => updateOrganizationProfile(values),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ['company', activeCompanyId] });
+      void client.invalidateQueries({ queryKey: ['organizationProfile', activeCompanyId] });
+    },
+  });
+  if (organization ? profile.isPending : project.isPending) return <p role="status">Loading profile…</p>;
+  if (organization ? profile.isError : project.isError) {
+    return <div role="alert" className="ndx-notice">
+      <p>Unable to load profile.</p>
+      <button type="button" className="ndx-link" onClick={() => void (organization ? profile.refetch() : project.refetch())}>Retry</button>
+    </div>;
+  }
+  if (organization) {
+    const canEdit = !user || user.companies?.some(m => m.companyId === activeCompanyId && m.role === 'ADMIN') ||
+      (!user.companies?.length && ['ADMIN', 'COMPANY_ADMIN'].includes(user.role));
+    function submit(event: FormEvent<HTMLFormElement>) {
+      event.preventDefault();
+      if (!canEdit) return;
+      const fields = new FormData(event.currentTarget);
+      saveOrganization.mutate(Object.fromEntries(organizationFields.map(([key]) => [key, String(fields.get(key) ?? '')])));
+    }
+    return <form className="ndx-surface ndx-pad ndx-narrow space-y-4" onSubmit={submit}>
+      <h2>Organization profile</h2>
+      <p className="ndx-muted">Changes apply to every system in this organization.</p>
+      <fieldset disabled={!canEdit || saveOrganization.isPending} className="ndx-form-grid">
+        {organizationFields.map(([key, label]) => <label key={key} className="ndx-field">
+          {label}<Input name={key} defaultValue={profile.data?.[key] ?? ''}/>
+        </label>)}
+      </fieldset>
+      {saveOrganization.isError && <p role="alert" className="ndx-notice">{errorMessage(saveOrganization.error)}</p>}
+      {saveOrganization.isSuccess && <p role="status">Profile saved.</p>}
+      {canEdit ? <div className="ndx-actions">
+        <Button type="submit" disabled={saveOrganization.isPending}>{saveOrganization.isPending ? 'Saving…' : 'Save profile'}</Button>
+      </div> : <p className="ndx-muted">An organization administrator can edit these details.</p>}
+    </form>;
+  }
+
   return (
-    <AppShell
-      title={organization ? 'Organization profile' : 'AI system profile'}
-      projectId={projectId}
-    >
-      <div className="hz-console-content space-y-6">
-        <div>
-          <Link
-            to={`/projects/${projectId}/overview`}
-            className="text-sm text-slate-500 hover:text-sky-600"
-          >
-            ← Project overview
-          </Link>
-          <h1 className="mt-3 text-2xl font-semibold text-slate-900">
-            {organization ? 'Organization profile' : 'AI system profile'}
-          </h1>
-          <HelpTooltip className="mt-2" label="About this profile">
-            {organization
-              ? 'Shared organization details reused across projects.'
-              : `These answers help fill in documents for ${query.data?.name ?? 'this project'}. You can update them at any time.`}
-          </HelpTooltip>
-        </div>
-        {profileQuery.isPending ? (
-          <p role="status">Loading profile…</p>
-        ) : profileQuery.isError ? (
-          <div role="alert">
-            <p>Unable to load profile.</p>
-            <button type="button" onClick={() => void profileQuery.refetch()}>
-              Retry
-            </button>
-          </div>
-        ) : (
-          <form
-            key={`${activeCompanyId}-${organization ? 'organization' : projectId}`}
-            className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:grid-cols-2"
-            onSubmit={(event) => {
-              event.preventDefault();
-              const values = Object.fromEntries(
-                Array.from(new FormData(event.currentTarget).entries()).map(
-                  ([key, value]) => [key, String(value)],
-                ),
-              );
-              save.mutate(
-                organization
-                  ? values
-                  : { name: query.data?.name ?? '', ...values },
-              );
-            }}
-          >
-            {primaryFields.map(([key, label]) => (
-              <label
-                key={key}
-                className="rounded-xl border border-slate-100 p-4"
-              >
-                <p className="text-xs uppercase tracking-wide text-slate-400">
-                  {label}
-                </p>
-                {key === 'lifecycleStage' ? (
-                  <select
-                    name={key}
-                    defaultValue={String(
-                      profile?.[key as keyof typeof profile] ?? 'UNKNOWN',
-                    )}
-                    className="mt-2 w-full rounded-md border border-slate-200 px-3 py-2 text-sm"
-                  >
-                    <option value="UNKNOWN">Not set</option>
-                    <option value="DESIGN">Design</option>
-                    <option value="DEVELOPMENT">Development</option>
-                    <option value="PILOT">Pilot</option>
-                    <option value="PRODUCTION">Production</option>
-                    <option value="RETIRED">Retired</option>
-                  </select>
-                ) : (
-                  <textarea
-                    name={key}
-                    defaultValue={String(
-                      profile?.[key as keyof typeof profile] ?? '',
-                    )}
-                    rows={
-                      key === 'description' || key === 'intendedUse' ? 3 : 2
-                    }
-                    className="mt-2 w-full rounded-md border border-slate-200 px-3 py-2 text-sm"
-                  />
-                )}
-              </label>
-            ))}
-            {additionalFields.length ? (
-              <section className="rounded-xl border border-slate-100 p-4 sm:col-span-2">
-                <h2 className="text-sm font-medium text-slate-700">
-                  Add {organization ? 'organization' : 'system'} context{' '}
-                  (optional)
-                </h2>
-                <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                  {additionalFields.map(([key, label]) => (
-                    <label
-                      key={key}
-                      className="rounded-xl border border-slate-100 p-4"
-                    >
-                      <p className="text-xs uppercase tracking-wide text-slate-400">
-                        {label}
-                      </p>
-                      <textarea
-                        name={key}
-                        defaultValue={String(
-                          profile?.[key as keyof typeof profile] ?? '',
-                        )}
-                        rows={key === 'description' ? 3 : 2}
-                        className="mt-2 w-full rounded-md border border-slate-200 px-3 py-2 text-sm"
-                      />
-                    </label>
-                  ))}
-                </div>
-              </section>
-            ) : null}
-            {save.isError && (
-              <p role="alert" className="sm:col-span-2">
-                {saveError || 'Unable to save profile. Please try again.'}
-              </p>
-            )}
-            {save.isSuccess && (
-              <p role="status" className="sm:col-span-2">
-                Profile saved.
-              </p>
-            )}
-            <div className="flex justify-end sm:col-span-2">
-              <button
-                type="submit"
-                disabled={
-                  save.isPending ||
-                  (!organization && !query.data) ||
-                  (organization && !organizationQuery.data)
-                }
-                className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
-              >
-                {save.isPending ? 'Saving…' : 'Save profile'}
-              </button>
-            </div>
-          </form>
-        )}
-      </div>
-    </AppShell>
+    <div className="ndx-split">
+      <section className="ndx-surface ndx-pad space-y-4">
+        <h2>AI system profile</h2>
+        <SystemProfileForm
+          project={project.data}
+          organization={profile.data}
+          busy={save.isPending}
+          saved={submitted && save.isSuccess}
+          error={errorMessage(save.error)}
+          onSave={(values, continueToAssessment) => save.mutate({ values, continueToAssessment })}
+        />
+      </section>
+      {profile.isError ? <p role="alert" className="ndx-notice">
+        Could not load the organization. <button className="ndx-link" type="button" onClick={() => void profile.refetch()}>Retry</button>
+      </p> : <OrganizationContext organization={profile.data} owner={project.data?.owner?.email}/>}
+    </div>
   );
 }

@@ -46,6 +46,6 @@ test('Mia answers simple questions about her AI helper', async ({ page }) => {
   ).toBeVisible();
   await expect(page.getByText('Human review required')).toBeVisible();
   await expect(
-    page.getByRole('link', { name: 'Continue guided setup' }),
+    page.getByRole('link', { name: 'Continue to requirements' }),
   ).toHaveAttribute('href', '/projects/e2e-project/requirements');
 });

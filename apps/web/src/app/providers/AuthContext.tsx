@@ -14,6 +14,7 @@ import {
 export interface CompanyMembership {
   companyId: string;
   companyName?: string;
+  company?: { name: string };
   role?: string;
 }
 
@@ -39,8 +40,9 @@ interface AuthContextValue {
   token?: string;
   activeCompanyId?: string;
   setActiveCompany: (companyId: string | undefined) => void;
+  updateUser: (user: User, companyId?: string) => void;
   initializing: boolean;
-  login: (user: User, token: string) => void;
+  login: (user: User, token: string, companyId?: string) => void;
   logout: () => void;
 }
 
@@ -63,11 +65,23 @@ function readStoredAuth() {
     return undefined;
   }
   try {
-    return JSON.parse(stored) as StoredAuth;
+    const saved = JSON.parse(stored) as StoredAuth;
+    return { ...saved, user: normalizeUser(saved.user) };
   } catch {
     removeBrowserStorage('aicd_auth');
     return undefined;
   }
+}
+
+function normalizeUser(user: User) {
+  return {
+    ...user,
+    companies: user.companies?.map(membership => ({
+      companyId: membership.companyId,
+      companyName: membership.companyName ?? membership.company?.name,
+      role: membership.role,
+    })),
+  };
 }
 
 function getDefaultCompanyId(user?: User, override?: string | undefined) {
@@ -154,7 +168,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (companyId === undefined) {
       setActiveCompanyId(undefined);
       setCompanyId(undefined);
-      removeBrowserStorage('aicd_auth');
+      persistAuth(nextUser ?? user, nextToken ?? token);
       return;
     }
     const storedUser = nextUser ?? user;
@@ -162,10 +176,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setActiveCompanyId(validatedCompanyId);
     setCompanyId(validatedCompanyId);
     const storedToken = nextToken ?? token;
-    if (!validatedCompanyId || !storedUser || !storedToken) {
-      removeBrowserStorage('aicd_auth');
-      return;
-    }
     persistAuth(storedUser, storedToken, validatedCompanyId);
   };
 
@@ -173,12 +183,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     changeActiveCompany(companyId);
   };
 
-  const login = (nextUser: User, nextToken: string) => {
-    const defaultCompanyId = getDefaultCompanyId(nextUser);
-    setUser(nextUser);
+  const updateUser = (nextUser: User, companyId = activeCompanyId) => {
+    if (!token || !user || nextUser.id !== user.id) return;
+    const normalized = normalizeUser(nextUser);
+    setUser(normalized);
+    const preferred = normalized.companies?.some(m => m.companyId === companyId) ? companyId : undefined;
+    changeActiveCompany(getDefaultCompanyId(normalized, preferred), normalized, token);
+  };
+
+  const login = (nextUser: User, nextToken: string, companyId?: string) => {
+    const normalized = normalizeUser(nextUser);
+    const defaultCompanyId = getDefaultCompanyId(normalized, companyId);
+    setUser(normalized);
     setToken(nextToken);
     setAuthToken(nextToken);
-    changeActiveCompany(defaultCompanyId, nextUser, nextToken);
+    changeActiveCompany(defaultCompanyId, normalized, nextToken);
   };
 
   const logout = () => {
@@ -186,22 +205,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setToken(undefined);
     setAuthToken(undefined);
     removeBrowserStorage('aicd_auth');
-    changeActiveCompany(undefined);
     setCompanyId(undefined);
   };
 
-  const value = useMemo(
-    () => ({
-      user,
-      token,
-      activeCompanyId,
-      setActiveCompany,
-      initializing,
-      login,
-      logout,
-    }),
-    [user, token, activeCompanyId, initializing],
-  );
+  const value = {
+    user,
+    token,
+    activeCompanyId,
+    setActiveCompany,
+    updateUser,
+    initializing,
+    login,
+    logout,
+  };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

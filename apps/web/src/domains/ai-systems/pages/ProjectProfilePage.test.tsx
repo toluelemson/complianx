@@ -21,7 +21,7 @@ vi.mock('@/app/layout/AppShell', () => ({
   AppShell: ({ children }: { children: React.ReactNode }) => children,
 }));
 vi.mock('../api', () => ({
-  getProject: vi.fn().mockResolvedValue({ name: 'Project' }),
+  getProject: vi.fn().mockResolvedValue({ name: 'Project', viewerRole: 'OWNER' }),
   getOrganizationProfile: vi.fn(),
   updateOrganizationProfile: vi.fn(),
   updateProject: vi.fn(),
@@ -147,7 +147,7 @@ describe('AI system profile', () => {
     );
 
     const purpose = await screen.findByRole('textbox', {
-      name: 'What it does',
+      name: 'Intended use',
     });
     fireEvent.change(purpose, {
       target: { value: 'Summarises customer-support calls for an agent.' },

@@ -195,20 +195,22 @@ describe('Project compliance traceability', () => {
     expect(
       screen.getAllByText('EU-AIA-ART-14-HUMAN-OVERSIGHT')[0],
     ).toBeVisible();
-    expect(screen.getByText('Human Oversight')).toBeVisible();
     expect(screen.getAllByText('Human override control')[0]).toBeVisible();
-    expect(screen.getByText('Override test report')).toBeVisible();
-    expect(screen.getByText('Example Provider')).toBeVisible();
-    expect(screen.getByText('Started controlled pilot.')).toBeVisible();
     expect(screen.getByText('Complete a technical measure')).toBeVisible();
     expect(
       screen.getByLabelText('Compliance relationship graph'),
     ).toBeVisible();
-    expect(screen.getByText('Traceability change history')).toBeVisible();
     expect(
       screen.getByText('Definitive legal conclusions require human review.'),
     ).toBeVisible();
 
+    fireEvent.click(screen.getByRole('button', { name: 'History' }));
+    expect(screen.getByText('Traceability change history')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Requirements' }));
+    expect(screen.getByText('Human Oversight')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Documentation' }));
+    expect(screen.getByText('Override test report')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'System assets' }));
     fireEvent.change(screen.getByLabelText('Asset name'), {
       target: { value: 'Training dataset' },
     });
@@ -240,6 +242,9 @@ describe('Project compliance traceability', () => {
       ),
     );
 
+    fireEvent.click(screen.getByRole('button', { name: 'People and lifecycle' }));
+    expect(screen.getByText('Example Provider')).toBeVisible();
+    expect(screen.getByText('Started controlled pilot.')).toBeVisible();
     fireEvent.change(screen.getByLabelText('Organization or authority'), {
       target: { value: 'New Provider' },
     });

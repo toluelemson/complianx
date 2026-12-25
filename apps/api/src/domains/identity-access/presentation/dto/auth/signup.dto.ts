@@ -4,6 +4,7 @@ import {
   IsOptional,
   IsString,
   MinLength,
+  Matches,
 } from 'class-validator';
 
 export class SignupDto {
@@ -30,6 +31,12 @@ export class SignupDto {
   @IsOptional()
   @IsString()
   invitationToken?: string;
+
+  /** Opaque checker result to resume after email verification. */
+  @IsOptional()
+  @IsString()
+  @Matches(/^public_[a-f0-9]{20}$/)
+  publicResultId?: string;
 
   /** Whether the account is personal or organization-managed. */
   @IsOptional()

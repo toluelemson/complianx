@@ -1,15 +1,12 @@
-// Marketing route.
 import { useForm } from 'react-hook-form';
 import { useMutation } from '@tanstack/react-query';
-import { submitContactRequest } from '@/domains/marketing/api';
-import { SiteHeader } from '@/domains/marketing/components/SiteHeader';
-import { useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Button } from '@/shared/components/ui/button';
-import { Card, CardContent } from '@/shared/components/ui/card';
-import { Input } from '@/shared/components/ui/input';
 import { Textarea } from '@/shared/components/ui/textarea';
-import { ArrowLeft } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { apiErrorMessage } from '@/shared/utilities/api-error';
+import { submitContactRequest } from '../api';
+import { ContactFields } from '../components/ContactFields';
+import { PublicPage } from '../components/PublicPage';
 
 interface ContactFormValues {
   name: string;
@@ -19,98 +16,38 @@ interface ContactFormValues {
 }
 
 export default function ContactPage() {
-  const navigate = useNavigate();
-  const { register, handleSubmit, reset } = useForm<ContactFormValues>({
-    defaultValues: { name: '', email: '', company: '', message: '' },
+  const [params] = useSearchParams();
+  const assisted = params.get('source') === 'assisted_onboarding';
+  const { register, handleSubmit } = useForm<ContactFormValues>({
+    defaultValues: { message: assisted ? 'I’d like help setting up a Neuraldocx workspace.' : '' },
   });
-  const [statusMessage, setStatusMessage] = useState<string | undefined>();
-  const mutation = useMutation({
-    mutationFn: (values: ContactFormValues) =>
-      submitContactRequest(values),
-    onSuccess: () => {
-      setStatusMessage('Thanks! We’ll get back to you shortly.');
-      reset();
-    },
-    onError: (err: any) => {
-      setStatusMessage(
-        err?.response?.data?.message ??
-          'Unable to send that message right now. Please try again later.',
-      );
-    },
-  });
+  const request = useMutation({ mutationFn: submitContactRequest });
 
   return (
-    <>
-      <SiteHeader />
-      <div className="flex min-h-screen items-center justify-center bg-[radial-gradient(circle_at_top,_rgba(148,163,184,0.08),_transparent_26%),linear-gradient(180deg,_#f8fafc_0%,_#f1f5f9_100%)] px-4 py-12">
-        <Card className="w-full max-w-2xl rounded-[1.75rem] border-slate-200/90 bg-white/95 shadow-[0_35px_100px_-40px_rgba(15,23,42,0.35)]">
-          <CardContent className="p-10">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="mb-6 -ml-2 gap-2 text-slate-600 hover:text-slate-900"
-              onClick={() => navigate(-1)}
-            >
-              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-              Back
-            </Button>
-            <h1 className="text-2xl font-semibold tracking-[-0.02em] text-slate-900">
-              Contact Sales
-            </h1>
-            <p className="mt-2 text-sm text-slate-500">
-              Tell us about your AI compliance challenge and we’ll book a demo.
-            </p>
-            <form
-              className="mt-6 space-y-4"
-              onSubmit={handleSubmit((values) => mutation.mutate(values))}
-            >
-              <div className="grid gap-4 sm:grid-cols-2">
-                <label className="block text-sm font-medium text-slate-700">
-                  Name
-                  <Input
-                    type="text"
-                    {...register('name', { required: true })}
-                    className="mt-1"
-                  />
-                </label>
-                <label className="block text-sm font-medium text-slate-700">
-                  Email
-                  <Input
-                    type="email"
-                    {...register('email', { required: true })}
-                    className="mt-1"
-                  />
-                </label>
-              </div>
-              <label className="block text-sm font-medium text-slate-700">
-                Company (optional)
-                <Input type="text" {...register('company')} className="mt-1" />
-              </label>
-              <label className="block text-sm font-medium text-slate-700">
-                Message
-                <Textarea
-                  rows={4}
-                  {...register('message', { required: true })}
-                  className="mt-1 min-h-[150px]"
-                />
-              </label>
-              <Button
-                type="submit"
-                disabled={mutation.isPending}
-                className="w-full bg-primary text-primary-foreground hover:bg-[#e21236]"
-              >
-                {mutation.isPending ? 'Sending...' : 'Contact sales'}
-              </Button>
-              {statusMessage && (
-                <p className="text-center text-sm text-slate-500">
-                  {statusMessage}
-                </p>
-              )}
-            </form>
-          </CardContent>
-        </Card>
-      </div>
-    </>
+    <PublicPage className="ndx-narrow">
+      {request.isSuccess ? (
+        <section className="ndx-stack ndx-surface ndx-pad">
+          <h1>Message received</h1>
+          <p role="status">Our team will reply to the email address you provided.</p>
+          <Link className="ndx-link self-start" to="/">Return home</Link>
+        </section>
+      ) : (
+        <form className="ndx-stack ndx-surface ndx-pad" onSubmit={handleSubmit(values => request.mutate(values))}>
+          <h1>{assisted ? 'Request assisted setup' : 'Contact Neuraldocx'}</h1>
+          <div className="ndx-form-grid">
+            <ContactFields name={register('name')} email={register('email')} company={register('company')} />
+            <label className="ndx-field ndx-wide">
+              Message
+              <Textarea rows={5} required maxLength={2000} {...register('message')} />
+            </label>
+          </div>
+          {request.isError && <p className="ndx-notice" role="alert">{apiErrorMessage(request.error, 'Unable to send your message. Try again.')}</p>}
+          <div className="ndx-actions">
+            <Button asChild variant="outline"><Link to="/">Cancel</Link></Button>
+            <Button type="submit" disabled={request.isPending}>{request.isPending ? 'Sending…' : 'Send message'}</Button>
+          </div>
+        </form>
+      )}
+    </PublicPage>
   );
 }

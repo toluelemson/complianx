@@ -1,9 +1,14 @@
-import { DocumentReviewPanel } from '../components/DocumentReviewPanel';
-import { DocumentGenerationProgress } from '../components/DocumentGenerationProgress';
-import { DocumentReadinessPanel } from '../components/DocumentReadinessPanel';
 // AI systems domain route.
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { WorkspaceLink as Link } from '@/app/layout/WorkspaceLink';
+import { Dialog } from '@/shared/components/ui/dialog';
+import { Button } from '@/shared/components/ui/button';
+import { Input } from '@/shared/components/ui/input';
+import { ProjectDocuments } from '../components/ProjectDocuments';
+import { useRefreshCompliance } from '../lib/compliance';
+import { ArrowRight } from 'lucide-react';
+import '@/styles/project-page.css';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useForm, useWatch } from 'react-hook-form';
 import toast from 'react-hot-toast';
@@ -15,8 +20,6 @@ import {
   createProjectReminder,
   createTemplate,
   deleteTemplate,
-  getGenerationReadiness,
-  getPreliminaryClassification,
   getProject,
   getProjectDocuments,
   getProjectSections,
@@ -33,7 +36,6 @@ import type {
   DocumentItem,
   ArtifactStatus,
   FormValues,
-  GenerationReadiness,
   ProjectDetail,
   ReminderItem,
   SectionComment,
@@ -48,23 +50,15 @@ import {
   TRACKABLE_STEP_COUNT,
   type StepField,
 } from '@/domains/ai-systems/constants/steps';
-import {
-  DOCUMENT_GENERATION_OPTIONS,
-  DOCUMENT_LABELS,
-} from '@/domains/ai-systems/constants/documents';
-import { DocumentPreviewModal } from '@/domains/evidence/components/DocumentPreviewModal';
+import { DOCUMENT_LABELS } from '@/domains/ai-systems/constants/documents';
 import TemplateLibraryModal from '@/domains/reports/components/TemplateLibraryModal';
 import { ProjectReviewControls } from '../components/ProjectReviewControls';
-import { ProjectClassificationReview } from '../components/ProjectClassificationReview';
 import { WizardSidebar } from '../components/WizardSidebar';
 import { ProjectPanel } from '../components/ProjectPanel';
 import { useProjectAutosave } from '../hooks/useProjectAutosave';
 import { useProjectEvidence } from '../hooks/useProjectEvidence';
-import { useProjectDocuments } from '../hooks/useProjectDocuments';
 import { hasFieldValue } from '../lib/project-page-logic';
 
-const monetizationEnabled =
-  import.meta.env.VITE_MONETIZATION_ENABLED !== 'false';
 
 type RiskEntry = {
   description?: string;
@@ -73,19 +67,6 @@ type RiskEntry = {
   impact?: string;
   likelihood?: string;
 };
-
-type ApiErrorPayload = {
-  message?: string | { message?: string };
-};
-
-function getApiErrorMessage(error: unknown) {
-  const maybeError = error as { response?: { data?: ApiErrorPayload } } | null;
-  const message = maybeError?.response?.data?.message;
-  if (typeof message === 'string') {
-    return message;
-  }
-  return message?.message;
-}
 
 function formatFileSize(bytes?: number) {
   if (!bytes) {
@@ -110,16 +91,16 @@ export default function ProjectPage() {
   const projectId = routeProjectId ?? '';
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const [activeStepId, setActiveStepId] = useState(STEP_CONFIG[0].id);
-  const { token, user, activeCompanyId, setActiveCompany } = useAuth();
+  const { token, user, activeCompanyId } = useAuth();
+  const refresh = useRefreshCompliance(projectId);
   const location = useLocation();
   useEffect(() => {
     if (!routeProjectId) {
       navigate('/dashboard', { replace: true });
     }
   }, [navigate, routeProjectId]);
-  useEffect(() => {
-    const routeStep: Record<string, string> = {
+  const [params, setParams] = useSearchParams();
+  const routeStep: Record<string, string> = {
       overview: 'system_overview',
       'organization-profile': 'system_overview',
       'ai-system-profile': 'system_overview',
@@ -130,29 +111,18 @@ export default function ProjectPage() {
       messages: 'review_generate',
       'review-approval': 'review_generate',
     };
-    const requestedStep = new URLSearchParams(location.search).get('section');
+    const requestedStep = params.get('section');
     const nextStep =
       requestedStep ??
       (sectionKey ? (routeStep[sectionKey] ?? sectionKey) : undefined);
-    if (nextStep && STEP_CONFIG.some((step) => step.id === nextStep)) {
-      setActiveStepId(nextStep);
-    }
-  }, [location.search, sectionKey]);
-  useEffect(() => {
-    const paramsCompanyId = new URLSearchParams(location.search).get(
-      'companyId',
-    );
-    const hasMembership =
-      !user?.companies?.length ||
-      user?.companies?.some((company) => company.companyId === paramsCompanyId);
-    if (
-      paramsCompanyId &&
-      paramsCompanyId !== activeCompanyId &&
-      hasMembership
-    ) {
-      setActiveCompany(paramsCompanyId);
-    }
-  }, [location.search, activeCompanyId, setActiveCompany, user?.companies]);
+  const activeStepId = STEP_CONFIG.find(step => step.id === nextStep)?.id ?? STEP_CONFIG[0].id;
+  function setActiveStepId(id: string) {
+    const next = new URLSearchParams(params);
+    next.set('section', id);
+    next.delete('doc');
+    next.delete('mode');
+    setParams(next, { state: location.state });
+  }
   const activeStep = useMemo(
     () => STEP_CONFIG.find((step) => step.id === activeStepId)!,
     [activeStepId],
@@ -174,10 +144,6 @@ export default function ProjectPage() {
       block: 'start',
     });
   }, [activeStepId]);
-  const scrollToSections = () => {
-    sidebarRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  };
-
   const projectQuery = useQuery<ProjectDetail>({
     queryKey: projectQueryKey,
     enabled: Boolean(projectId && activeCompanyId),
@@ -196,63 +162,9 @@ export default function ProjectPage() {
     enabled: projectAvailable,
     queryFn: () => getProjectDocuments(projectId),
   });
-  const readinessQuery = useQuery<GenerationReadiness>({
-    queryKey: ['generationReadiness', projectId, activeCompanyId],
-    enabled: Boolean(
-      projectAvailable && projectQuery.data?.viewerRole === 'OWNER',
-    ),
-    queryFn: () => getGenerationReadiness(projectId),
-  });
-  const classificationQuery = useQuery({
-    queryKey: ['preliminaryClassification', projectId, activeCompanyId],
-    enabled: projectAvailable,
-    queryFn: () => getPreliminaryClassification(projectId),
-  });
-  const projectArtifacts = useMemo(
-    () =>
-      (sectionsQuery.data ?? []).flatMap((section) =>
-        (section.artifacts ?? []).map((artifact) => ({
-          ...artifact,
-          sectionName: section.name,
-        })),
-      ),
-    [sectionsQuery.data],
-  );
-  const [evidenceNow] = useState(() => Date.now());
-  const documents = useProjectDocuments(
-    projectId,
-    token,
-    projectQuery.data?.viewerRole === 'OWNER',
-    monetizationEnabled,
-    activeCompanyId ?? undefined,
-    readinessQuery.data,
-    () => queryClient.invalidateQueries({ queryKey: documentsQueryKey }),
-  );
-  const {
-    planQuery,
-    usageQuery,
-    selectedDocumentTypes,
-    selectionIsDefault,
-    toggleDocumentType,
-    resetDocumentSelections,
-    docLimit,
-    docsUsed,
-    docsRemaining,
-    generateMutation,
-    handleGenerateClick,
-    handleRegenerate,
-    downloadingId,
-    previewDoc,
-    previewUrl,
-    previewLoading,
-    handleDownload,
-    handlePreview,
-    handleZipDownload,
-    closePreview,
-  } = documents;
   const templatesQuery = useQuery<TemplateItem[]>({
-    queryKey: ['templates', activeStepId],
-    enabled: Boolean(isFormStep),
+    queryKey: ['templates', activeStepId, activeCompanyId],
+    enabled: Boolean(isFormStep && projectAvailable),
     queryFn: () => listTemplates(activeStepId),
   });
 
@@ -261,13 +173,12 @@ export default function ProjectPage() {
     enabled: projectAvailable,
     queryFn: () => listProjectReminders(projectId),
   });
-  const viewerRole = projectQuery.data?.viewerRole ?? 'OWNER';
+  const viewerRole = projectQuery.data?.viewerRole;
   const isOwner = viewerRole === 'OWNER';
-  const isAdmin = user?.role === 'ADMIN';
+  const isAdmin = user?.companies?.some(m => m.companyId === activeCompanyId && m.role === 'ADMIN') === true;
   const isAssignedReviewer = viewerRole === 'REVIEWER';
   const isAssignedApprover = viewerRole === 'APPROVER';
   const canReviewEvidence = isAssignedReviewer || isAssignedApprover || isAdmin;
-  const sidebarRef = useRef<HTMLDivElement | null>(null);
   const hydratedSectionKeyRef = useRef<string | null>(null);
 
   const {
@@ -337,7 +248,7 @@ export default function ProjectPage() {
     currentSection,
     isOwner,
     canReviewEvidence,
-    () => queryClient.invalidateQueries({ queryKey: sectionsQueryKey }),
+    refresh,
   );
   const {
     artifactInputRef,
@@ -379,8 +290,8 @@ export default function ProjectPage() {
     markSaved,
   } = useProjectAutosave(currentSection, formValues, isFormStep);
   useEffect(() => {
-    if (!currentSection || !activeStep.fields.length) return;
-    const sectionKey = `${currentSection.id}:${currentSection.updatedAt}`;
+    if (!sectionsQuery.isSuccess || !activeStep.fields.length) return;
+    const sectionKey = `${projectId}:${activeStepId}:${currentSection?.updatedAt ?? ''}`;
     if (hydratedSectionKeyRef.current === sectionKey && isDirty) return;
     const profileDefaults: FormValues =
       activeStepId === 'system_overview'
@@ -393,9 +304,8 @@ export default function ProjectPage() {
             deploymentContext: projectQuery.data?.deploymentGeography ?? '',
           }
         : {};
-    reset({ ...profileDefaults, ...(currentSection.content ?? {}) });
+    reset({ ...profileDefaults, ...(currentSection?.content ?? {}) });
     hydratedSectionKeyRef.current = sectionKey;
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     setCommentBody('');
     setAiFieldSuggestions({});
     setAiSuggestion(null);
@@ -404,6 +314,12 @@ export default function ProjectPage() {
     activeStepId,
     currentSection,
     currentSection?.updatedAt,
+    projectId,
+    projectQuery.data?.intendedUse,
+    projectQuery.data?.intendedUsers,
+    projectQuery.data?.deploymentGeography,
+    projectQuery.data?.businessPurpose,
+    sectionsQuery.isSuccess,
     isDirty,
     reset,
   ]);
@@ -428,6 +344,8 @@ export default function ProjectPage() {
           );
         },
       );
+      void refresh();
+      if (savedSection.name !== activeStepId) return;
       reset(savedSection.content ?? {});
       toast.success('Section saved');
       markSaved();
@@ -454,7 +372,7 @@ export default function ProjectPage() {
       updates: { name?: string; category?: string; shared?: boolean };
     }) => updateTemplate(payload.templateId, payload.updates),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['templates', activeStepId] });
+      queryClient.invalidateQueries({ queryKey: ['templates', activeStepId, activeCompanyId] });
       toast.success('Template updated');
     },
   });
@@ -462,7 +380,7 @@ export default function ProjectPage() {
   const deleteTemplateMutation = useMutation({
     mutationFn: (templateId: string) => deleteTemplate(templateId),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['templates', activeStepId] });
+      queryClient.invalidateQueries({ queryKey: ['templates', activeStepId, activeCompanyId] });
       toast.success('Template deleted');
     },
   });
@@ -474,7 +392,7 @@ export default function ProjectPage() {
         action: payload.action as 'share' | 'unshare' | 'delete',
       }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['templates', activeStepId] });
+      queryClient.invalidateQueries({ queryKey: ['templates', activeStepId, activeCompanyId] });
       toast.success('Bulk action applied');
       setSelectedTemplates(new Set());
       setBulkAction('');
@@ -700,7 +618,7 @@ export default function ProjectPage() {
         content: payload.content,
       }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['templates', activeStepId] });
+      queryClient.invalidateQueries({ queryKey: ['templates', activeStepId, activeCompanyId] });
       toast.success('Template saved');
     },
     onError: () => {
@@ -772,7 +690,6 @@ export default function ProjectPage() {
   const completionRate = Math.round(
     (completedCount / TRACKABLE_STEP_COUNT) * 100 || 0,
   );
-  const pendingSteps = trackableStepIds.filter((id) => !completedSteps.has(id));
   const stepTitleMap = useMemo(() => {
     const map = new Map<string, string>();
     STEP_CONFIG.forEach((step) => map.set(step.id, step.title));
@@ -817,25 +734,6 @@ export default function ProjectPage() {
     APPROVED: 'Approved',
     REJECTED: 'Rejected',
   };
-  const documentsGrouping = useMemo(() => {
-    const groups = new Map<string, DocumentItem[]>();
-    (documentsQuery.data ?? []).forEach((doc) => {
-      const next = groups.get(doc.type) ?? [];
-      next.push(doc);
-      groups.set(doc.type, next);
-    });
-    const versions = new Map<string, number>();
-    groups.forEach((arr) => {
-      arr.sort(
-        (a, b) =>
-          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-      );
-      arr.forEach((doc, index) => {
-        versions.set(doc.id, arr.length - index);
-      });
-    });
-    return { groups, versions };
-  }, [documentsQuery.data]);
   const timelineEvents = useMemo(() => {
     const events: {
       id: string;
@@ -903,17 +801,6 @@ export default function ProjectPage() {
       };
     }),
   );
-  const latestDoc = useMemo(() => {
-    const docs = [...(documentsQuery.data ?? [])];
-    docs.sort(
-      (a, b) =>
-        new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-    );
-    return docs[0];
-  }, [documentsQuery.data]);
-
-  const liveStatusText =
-    autosaveStatus === 'saving' ? 'Saving changes' : 'Changes saved';
   const formatSavedLabel = () => {
     if (autosaveStatus === 'saving') return 'Saving changes...';
     if (lastSavedAt) {
@@ -922,209 +809,48 @@ export default function ProjectPage() {
         minute: '2-digit',
       })}`;
     }
-    return 'Changes save automatically';
+    return currentSection ? 'Draft saves automatically' : 'Save this section to start autosave';
   };
-  const liveStatusDotClass =
-    autosaveStatus === 'saving'
-      ? 'bg-emerald-500 animate-pulse'
-      : 'bg-emerald-400';
-  const liveStatusTimestamp = lastSavedAt
-    ? `Last saved ${new Date(lastSavedAt).toLocaleTimeString([], {
-        hour: 'numeric',
-        minute: '2-digit',
-      })}`
-    : 'Not saved yet';
+
+  if (projectQuery.isError || sectionsQuery.isError) {
+    return <AppShell projectId={projectId}>
+      <p className="ndx-notice" role="alert">Could not load project details.
+        <button className="ndx-link" onClick={() => { void projectQuery.refetch(); void sectionsQuery.refetch(); }}>Retry</button>
+      </p>
+    </AppShell>;
+  }
+  if (!projectQuery.data) return <AppShell projectId={projectId}><p role="status">Loading project details…</p></AppShell>;
 
   return (
-    <AppShell
-      title={projectQuery.data?.name ?? 'Project'}
-      projectId={projectId}
-    >
+    <AppShell projectId={projectId}>
       <div className="hz-project-page">
-        <div id="overview" className="hz-project-summary mb-6">
-          <ProjectPanel>
-            <div className="flex flex-wrap items-center gap-3">
-              <span className="text-sm font-semibold text-slate-600">
-                Your project
-              </span>
-              <span className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11px] font-semibold text-emerald-800">
-                <span
-                  className={`h-2.5 w-2.5 rounded-full ${liveStatusDotClass}`}
-                />
-                {liveStatusText}
-              </span>
-              <span className="text-[11px] text-slate-400">
-                {liveStatusTimestamp}
-              </span>
-            </div>
-            <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-slate-100 pt-3 text-xs text-slate-500">
-              <span>
-                Project status:{' '}
-                {(projectQuery.data?.workflowStatus ?? 'DRAFT').replaceAll(
-                  '_',
-                  ' ',
-                )}
-              </span>
-              <span>
-                Due:{' '}
-                {projectQuery.data?.dueDate
-                  ? new Date(projectQuery.data.dueDate).toLocaleDateString()
-                  : 'Not set'}
-              </span>
-              <span>{Math.round(completionRate)}% complete</span>
-            </div>
-            <div className="mt-4 grid gap-4 sm:grid-cols-3">
-              <div>
-                <p className="text-xs uppercase tracking-wide text-slate-400">
-                  Progress
-                </p>
-                <p className="text-xl font-semibold text-slate-900">
-                  {Math.round(completionRate)}%
-                </p>
-                <p className="text-xs text-slate-500">
-                  {completedCount} of {TRACKABLE_STEP_COUNT} sections complete
-                </p>
-              </div>
-              {classificationQuery.data ? (
-                <div className="sm:col-span-3 rounded-xl border border-amber-200 bg-amber-50 p-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-sm font-semibold text-amber-900">
-                      Classification
-                    </p>
-                    <span className="rounded-full bg-white px-2 py-1 text-[11px] font-semibold text-amber-800">
-                      Needs review
-                    </span>
-                  </div>
-                  <p
-                    id="classification"
-                    className="mt-1 text-sm text-amber-800"
-                  >
-                    {classificationQuery.data.category.replaceAll('_', ' ')}
-                  </p>
-                  {classificationQuery.data.resultSnapshot?.missing_information
-                    ?.length ? (
-                    <p className="mt-1 text-xs text-amber-700">
-                      Missing:{' '}
-                      {classificationQuery.data.resultSnapshot.missing_information.join(
-                        ', ',
-                      )}
-                    </p>
-                  ) : null}
-                  <ProjectClassificationReview
-                    projectId={projectId}
-                    project={projectQuery.data}
-                    result={classificationQuery.data}
-                  />
-                </div>
-              ) : null}
-              {classificationQuery.data?.assessmentId ? (
-                <div className="sm:col-span-3 rounded-xl border border-slate-200 bg-white p-3">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <p className="text-sm font-semibold text-slate-900">
-                        Classification assessment
-                      </p>
-                      <p className="text-xs text-slate-500">
-                        Classification answers are managed in one place and
-                        inform the requirements below.
-                      </p>
-                    </div>
-                    <Link
-                      to={`/projects/${projectId}/classification`}
-                      className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                    >
-                      View or update assessment
-                    </Link>
-                  </div>
-                </div>
-              ) : null}
-              <div id="requirements" className="sm:col-span-3">
-                <Link
-                  to={`/projects/${projectId}/requirements`}
-                  className="text-sm font-semibold text-sky-700 hover:underline"
-                >
-                  Manage requirements and linked evidence →
-                </Link>
-              </div>
-              <div id="organization-profile">
-                <p className="text-xs uppercase tracking-wide text-slate-400">
-                  System owner
-                </p>
-                <p className="text-sm font-semibold text-slate-900">
-                  {projectQuery.data?.owner?.email ?? '—'}
-                </p>
-                <p className="text-xs text-slate-500">
-                  Created:{' '}
-                  {projectQuery.data?.createdAt
-                    ? new Date(projectQuery.data.createdAt).toLocaleDateString()
-                    : 'N/A'}
-                </p>
-              </div>
-              <div>
-                <p className="text-xs uppercase tracking-wide text-slate-400">
-                  Next action
-                </p>
-                <p className="text-sm font-semibold text-slate-900">
-                  {remindersQuery.data?.[0]?.message ?? 'No reminders'}
-                </p>
-                <p className="text-xs text-slate-500">
-                  {remindersQuery.data?.[0]?.dueAt
-                    ? new Date(
-                        remindersQuery.data[0].dueAt,
-                      ).toLocaleDateString()
-                    : 'Set a reminder'}
-                </p>
-              </div>
-            </div>
-          </ProjectPanel>
-        </div>
-        <div className="hz-project-workspace grid gap-8 lg:grid-cols-[280px_1fr]">
-          <div ref={sidebarRef}>
-            <WizardSidebar
-              completionRate={completionRate}
-              completedCount={completedCount}
-              completedSteps={completedSteps}
-              sectionByName={sectionByName}
-              incompleteFieldsByStep={incompleteFieldsByStep}
-              activeStepId={activeStepId}
-              setActiveStepId={setActiveStepId}
-            />
+        <div className="ndx-between ndx-doc-tools">
+          <div className="ndx-actions">
+            <Link to={`/projects/${projectId}/ai-system-profile`} className="ndx-link">System profile</Link>
+            <Link to={`/projects/${projectId}/requirements`} className="ndx-link">Requirements</Link>
           </div>
-
-          <section
-            id="ai-system-profile"
-            ref={wizardSectionRef}
-            className="hz-project-content space-y-6"
-          >
-            <div className="flex justify-end lg:hidden">
-              <button
-                type="button"
-                onClick={scrollToSections}
-                className="inline-flex items-center gap-1 rounded-full border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:border-slate-300 hover:bg-slate-50"
-              >
-                <svg viewBox="0 0 24 24" className="h-3.5 w-3.5">
-                  <path
-                    d="M12 5.25V18.75M12 5.25l-4 4m4-4l4 4"
-                    stroke="currentColor"
-                    strokeWidth="1.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-                Back to sections
-              </button>
-            </div>
-            <ProjectPanel>
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <h2 className="text-xl font-semibold text-slate-900">
-                    {activeStep.title}
-                  </h2>
-                  <p className="mt-1 text-sm text-slate-500">
-                    {activeStep.description}
-                  </p>
-                </div>
+          <div className="ndx-actions">
+            <a href="#reminders" className="ndx-link">Reminders</a>
+            <Link to={`/projects/${projectId}/review-approval`} className="ndx-row-action">Open review<ArrowRight size={15}/></Link>
+          </div>
+        </div>
+        <div className="hz-project-workspace">
+          <WizardSidebar
+            completionRate={completionRate}
+            completedCount={completedCount}
+            completedSteps={completedSteps}
+            sectionByName={sectionByName}
+            incompleteFieldsByStep={incompleteFieldsByStep}
+            activeStepId={activeStepId}
+            setActiveStepId={setActiveStepId}
+          />
+          <section ref={wizardSectionRef} className="hz-project-content ndx-stack">
+            {isFormStep ? <ProjectPanel>
+              <div className="ndx-between">
+                <h2>{activeStep.title}</h2>
+                {isOwner && <small>{formatSavedLabel()}</small>}
               </div>
+              <p className="ndx-muted mt-2">{activeStep.description}</p>
               {autosaveRecovery && (
                 <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
                   <p>
@@ -1138,31 +864,27 @@ export default function ProjectPage() {
                         const content = restoreRecovery();
                         if (content) reset(content);
                       }}
-                      className="rounded-md bg-amber-600 px-3 py-1 text-white"
+                      className="hz-button hz-button--primary hz-button--sm"
                     >
                       Restore
                     </button>
                     <button
                       onClick={dismissRecovery}
-                      className="text-amber-700 underline"
+                      className="ndx-link"
                     >
                       Dismiss
                     </button>
                   </div>
                 </div>
               )}
-              <p className="text-xs text-slate-400">{formatSavedLabel()}</p>
-
-              {activeStep.fields.length ? (
-                <>
                   {isOwner ? (
-                    <section className="mt-6 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm">
-                      <h3 className="font-medium text-slate-700">Templates</h3>
+                    <details className="ndx-doc-templates">
+                      <summary className="font-medium">Templates</summary>
                       <div className="mt-3 flex flex-wrap items-center gap-3">
                         <button
                           type="button"
                           onClick={handleSaveTemplate}
-                          className="rounded-md border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                          className="hz-button hz-button--outline hz-button--sm"
                           disabled={saveTemplateMutation.isPending}
                         >
                           Save as template
@@ -1176,7 +898,7 @@ export default function ProjectPage() {
                               );
                               if (selected) handleApplyTemplate(selected);
                             }}
-                            className="rounded-md border border-slate-200 bg-white px-2 py-1 text-sm"
+                            className="ndx-control"
                           >
                             <option value="">Apply a template...</option>
                             {templatesQuery.data.map((tpl) => (
@@ -1189,12 +911,12 @@ export default function ProjectPage() {
                         <button
                           type="button"
                           onClick={() => setManageModalOpen(true)}
-                          className="text-xs font-semibold text-slate-600 hover:text-slate-900"
+                          className="ndx-link"
                         >
                           Manage templates
                         </button>
                       </div>
-                    </section>
+                    </details>
                   ) : null}
                   {aiSuggestion && (
                     <div className="mt-4 rounded-xl border border-dashed border-sky-200 bg-sky-50/60 p-3 text-sm text-slate-700">
@@ -1215,16 +937,15 @@ export default function ProjectPage() {
                     </div>
                   )}
                   <form
-                    className="mt-6"
+                    className="mt-5"
                     onSubmit={handleSubmit(saveCurrentSection)}
                   >
                     {activeStepId === 'system_overview' ? (
-                      <p className="mb-4 rounded-lg bg-sky-50 px-3 py-2 text-xs text-sky-800">
-                        Prefilled from the AI system profile. Edit only if this
-                        documentation context differs.
+                      <p className="ndx-notice mb-4">
+                        System profile details are prefilled when available.
                       </p>
                     ) : null}
-                    <fieldset className="space-y-4" disabled={!isOwner}>
+                    <fieldset className="space-y-4" disabled={!isOwner || !sectionsQuery.isSuccess}>
                       {activeStep.fields.map((field) => (
                         <div key={field.name}>
                           <div className="flex items-center justify-between text-sm font-medium text-slate-700">
@@ -1385,7 +1106,7 @@ export default function ProjectPage() {
                         <button
                           type="submit"
                           disabled={saveMutation.isPending}
-                          className="rounded-md bg-sky-600 px-4 py-2 text-sm font-semibold text-white hover:bg-sky-500 disabled:opacity-60"
+                          className="hz-button hz-button--primary"
                         >
                           {saveMutation.isPending
                             ? 'Saving...'
@@ -1396,56 +1117,14 @@ export default function ProjectPage() {
                   </form>
                   <div
                     id="evidence"
-                    className="mt-8 rounded-2xl border border-slate-200 bg-white p-4"
+                    className="ndx-doc-subsection"
                   >
-                    {projectArtifacts.length ? (
-                      <div className="mb-4 rounded-xl border border-slate-100 bg-slate-50 p-3">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                            Files for this project
-                          </p>
-                          <p className="text-xs text-slate-500">
-                            {projectArtifacts.length} item
-                            {projectArtifacts.length === 1 ? '' : 's'} ·{' '}
-                            {
-                              projectArtifacts.filter(
-                                (artifact) =>
-                                  artifact.expiresAt &&
-                                  new Date(artifact.expiresAt).getTime() <
-                                    evidenceNow,
-                              ).length
-                            }{' '}
-                            expired
-                          </p>
-                        </div>
-                        <div className="mt-2 flex flex-wrap gap-2">
-                          {projectArtifacts.map((artifact) => {
-                            const expired =
-                              artifact.expiresAt &&
-                              new Date(artifact.expiresAt).getTime() <
-                                evidenceNow;
-                            return (
-                              <span
-                                key={artifact.id}
-                                className={`rounded-full px-2 py-1 text-[11px] ${expired ? 'bg-rose-100 text-rose-700' : 'bg-white text-slate-600'}`}
-                              >
-                                {artifact.originalName}
-                                {expired ? ' · expired' : ''}
-                              </span>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    ) : null}
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div>
-                        <h4 className="text-sm font-semibold text-slate-900">
-                          Evidence attachments
+                        <h4 className="font-semibold">
+                          Section evidence
                         </h4>
-                        <p className="text-xs text-slate-500">
-                          Upload supporting policies, evaluations, or reports
-                          that justify this section’s answers.
-                        </p>
+                        <Link className="ndx-link" to={`/projects/${projectId}/evidence`}>Evidence library</Link>
                       </div>
                       <div className="flex items-center gap-3">
                         {currentSection?.artifacts?.length ? (
@@ -1458,7 +1137,7 @@ export default function ProjectPage() {
                     </div>
                     {currentSection ? (
                       <>
-                        <div className="mt-4 grid gap-3 md:grid-cols-[2fr_1fr_1fr_auto]">
+                        <div className="mt-4 grid gap-3">
                           <div>
                             <input
                               ref={artifactInputRef}
@@ -1488,8 +1167,8 @@ export default function ProjectPage() {
                               </span>
                             </button>
                           </div>
-                          <section className="md:col-span-2">
-                            <h4 className="rounded-md border border-dashed border-slate-200 px-3 py-2 text-sm text-slate-500">
+                          <section className="min-w-0">
+                            <h4 className="ndx-muted">
                               Add file details
                             </h4>
                             <div className="mt-2 grid gap-2 sm:grid-cols-2">
@@ -1806,7 +1485,7 @@ export default function ProjectPage() {
                   {currentSection ? (
                     <div
                       id="messages"
-                      className="mt-8 rounded-2xl border border-slate-200 bg-slate-50 p-4"
+                      className="ndx-doc-subsection"
                     >
                       <div className="flex items-center justify-between">
                         <h4 className="text-sm font-semibold text-slate-900">
@@ -1817,7 +1496,7 @@ export default function ProjectPage() {
                         </span>
                       </div>
                       <section className="rounded-xl border border-dashed border-slate-200 px-3 py-2">
-                        <h4 className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                        <h4 className="text-sm font-semibold">
                           Recent changes
                         </h4>
                         <div className="mt-2 space-y-1">
@@ -1961,481 +1640,26 @@ export default function ProjectPage() {
                       Save this section to start a collaboration thread.
                     </div>
                   )}
-                </>
-              ) : (
-                <div id="review-approval" className="mt-6 space-y-4">
-                  {projectQuery.data && (
-                    <ProjectReviewControls
-                      project={projectQuery.data}
-                      sections={sectionsQuery.data ?? []}
-                    />
-                  )}
-                  <section className="rounded-2xl border border-slate-200 bg-white p-4">
-                    <h3 className="text-sm font-semibold text-slate-900">
-                      Activity history
-                    </h3>
-                    <div className="mt-3 space-y-2">
-                      {projectQuery.data?.statusEvents?.length ? (
-                        projectQuery.data.statusEvents.map((event, index) => (
-                          <div
-                            key={`${event.id}-${index}`}
-                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600"
-                          >
-                            <span>
-                              <strong className="text-slate-800">
-                                {PROJECT_STATUS_LABELS[event.status] ??
-                                  event.status}
-                              </strong>
-                              {event.actor?.email
-                                ? ` · ${event.actor.email}`
-                                : ''}
-                              {event.note ? ` · ${event.note}` : ''}
-                              {event.signature
-                                ? ` · Signed: ${event.signature}`
-                                : ''}
-                            </span>
-                            <time dateTime={event.createdAt}>
-                              {new Date(event.createdAt).toLocaleString()}
-                            </time>
-                          </div>
-                        ))
-                      ) : (
-                        <p className="text-xs text-slate-500">
-                          No project status changes recorded yet.
-                        </p>
-                      )}
-                    </div>
-                  </section>
-                  <div
-                    className="rounded-2xl border border-slate-200 bg-slate-50/80 p-4"
-                    id="documents-panel"
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div>
-                        <p className="text-sm font-semibold text-slate-900">
-                          Documents to create
-                        </p>
-                        <p className="text-xs text-slate-500">
-                          Choose documents to create (
-                          {selectedDocumentTypes.length}/
-                          {DOCUMENT_GENERATION_OPTIONS.length} selected).
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={resetDocumentSelections}
-                        disabled={selectionIsDefault}
-                        className="text-xs font-semibold text-slate-500 hover:text-slate-800 disabled:opacity-40"
-                      >
-                        Reset to defaults
-                      </button>
-                    </div>
-                    <div className="mt-4 grid gap-3 md:grid-cols-2">
-                      {DOCUMENT_GENERATION_OPTIONS.map((option) => {
-                        const isSelected = selectedDocumentTypes.includes(
-                          option.type,
-                        );
-                        return (
-                          <label
-                            key={option.type}
-                            className={`flex cursor-pointer flex-col rounded-xl border px-4 py-3 text-left transition ${
-                              isSelected
-                                ? 'border-sky-400 bg-white shadow-sm shadow-sky-100'
-                                : 'border-slate-200 bg-white hover:border-slate-300'
-                            } ${!isOwner ? 'opacity-60 cursor-not-allowed' : ''}`}
-                          >
-                            <input
-                              type="checkbox"
-                              className="sr-only"
-                              disabled={!isOwner}
-                              checked={isSelected}
-                              onChange={() => toggleDocumentType(option.type)}
-                            />
-                            <div className="flex items-center justify-between gap-3">
-                              <div>
-                                <p className="text-sm font-semibold text-slate-900">
-                                  {option.label}
-                                </p>
-                                {option.framework ? (
-                                  <p className="text-[0.65rem] font-semibold uppercase tracking-wide text-slate-400">
-                                    {option.framework}
-                                  </p>
-                                ) : null}
-                              </div>
-                              <span
-                                className={`inline-flex h-5 w-5 items-center justify-center rounded-full border text-[0.65rem] font-semibold ${
-                                  isSelected
-                                    ? 'border-sky-500 bg-sky-500 text-white'
-                                    : 'border-slate-300 bg-slate-50 text-slate-400'
-                                }`}
-                              >
-                                {isSelected ? '✓' : '•'}
-                              </span>
-                            </div>
-                            <p className="mt-2 text-xs leading-relaxed text-slate-600">
-                              {option.description}
-                            </p>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </div>
-                  {readinessQuery.data?.documents?.length ? (
-                    <DocumentReadinessPanel
-                      documents={readinessQuery.data.documents.filter(
-                        ({ documentType }) =>
-                          selectedDocumentTypes.includes(documentType),
-                      )}
-                    />
-                  ) : readinessQuery.data ? (
-                    <div
-                      className={`rounded-2xl border p-4 ${
-                        readinessQuery.data.status === 'ready'
-                          ? 'border-emerald-200 bg-emerald-50'
-                          : readinessQuery.data.status === 'partial'
-                            ? 'border-amber-200 bg-amber-50'
-                            : 'border-rose-200 bg-rose-50'
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div>
-                          <p className="text-sm font-semibold text-slate-900">
-                            Ready to create: {readinessQuery.data.score}%
-                          </p>
-                          <p className="mt-1 text-sm text-slate-700">
-                            {readinessQuery.data.summary}
-                          </p>
-                        </div>
-                        <span className="rounded-full border border-current/10 bg-white/80 px-3 py-1 text-xs font-semibold uppercase tracking-[0.16em] text-slate-600">
-                          {readinessQuery.data.status}
-                        </span>
-                      </div>
-                      {readinessQuery.data.missingCriticalFields.length ? (
-                        <p className="mt-3 text-xs text-slate-600">
-                          Still needed:{' '}
-                          {readinessQuery.data.missingCriticalFields.join(', ')}
-                        </p>
-                      ) : null}
-                      {readinessQuery.data.weakSections.length ? (
-                        <p className="mt-2 text-xs text-slate-600">
-                          Needs more detail:{' '}
-                          {readinessQuery.data.weakSections.join(', ')}
-                        </p>
-                      ) : null}
-                      {readinessQuery.data.status === 'partial' ? (
-                        <p className="mt-2 text-xs font-medium text-amber-700">
-                          You can create a draft now. Add the missing details
-                          before sharing it externally.
-                        </p>
-                      ) : null}
-                      {readinessQuery.data.status === 'insufficient' ? (
-                        <p className="mt-2 text-xs font-medium text-rose-700">
-                          Add the missing details before creating documents.
-                        </p>
-                      ) : null}
-                    </div>
-                  ) : null}
-                  <button
-                    onClick={handleGenerateClick}
-                    disabled={
-                      !isOwner ||
-                      generateMutation.isPending ||
-                      !selectedDocumentTypes.length ||
-                      (readinessQuery.data?.documents?.length
-                        ? readinessQuery.data.documents.some(
-                            ({ documentType, status }) =>
-                              selectedDocumentTypes.includes(documentType) &&
-                              status === 'insufficient',
-                          )
-                        : readinessQuery.data?.status === 'insufficient')
-                    }
-                    className="rounded-md bg-emerald-600 px-5 py-3 font-semibold text-white hover:bg-emerald-500 disabled:opacity-60"
-                  >
-                    {generateMutation.isPending
-                      ? 'Generating...'
-                      : 'Generate Documentation'}
-                  </button>
-                  <DocumentGenerationProgress
-                    runs={documents.runsQuery.data ?? []}
-                    isError={documents.runsQuery.isError}
-                    onRefresh={() => void documents.runsQuery.refetch()}
-                    busy={documents.generationAction.isPending}
-                    onAction={(id, action) =>
-                      documents.generationAction.mutate({ id, action })
-                    }
-                  />
-                  {generateMutation.isError && (
-                    <p className="text-sm text-rose-600">
-                      {getApiErrorMessage(generateMutation.error) ??
-                        'Unable to generate documents. Ensure each section has been saved and try again.'}
-                    </p>
-                  )}
-                  {planQuery.data &&
-                    usageQuery.data &&
-                    docLimit !== Number.MAX_SAFE_INTEGER && (
-                      <p className="mt-2 text-xs font-semibold text-slate-500">
-                        Plan allowance: {docLimit} docs/month · Used {docsUsed}{' '}
-                        · Remaining {docsRemaining}. Select that many or fewer
-                        to generate.
-                      </p>
-                    )}
-                </div>
-              )}
-            </ProjectPanel>
-
-            <ProjectPanel>
-              <div id="documents" className="flex items-center justify-between">
-                <h3 className="text-lg font-semibold text-slate-900">
-                  Documents
-                </h3>
-                {documentsQuery.data?.length ? (
-                  <div className="flex items-center gap-3">
-                    <button
-                      onClick={handleZipDownload}
-                      className="text-sm font-medium text-slate-500 hover:text-slate-800"
-                    >
-                      Download ZIP
-                    </button>
-                    <button
-                      onClick={() => documentsQuery.refetch()}
-                      className="text-sm font-medium text-sky-600 hover:text-sky-500"
-                    >
-                      Refresh
-                    </button>
-                  </div>
-                ) : null}
+            </ProjectPanel> : <>
+              <div id="review-approval">
+                <ProjectReviewControls project={projectQuery.data} sections={sectionsQuery.data ?? []}/>
               </div>
-              {documentsQuery.data?.length ? (
-                <div className="mt-4 grid gap-4 lg:grid-cols-2">
-                  {Array.from(documentsGrouping.groups.entries()).map(
-                    ([type, docs]) => {
-                      const latest = docs[0];
-                      const previous = docs.slice(1);
-                      const version =
-                        documentsGrouping.versions.get(latest.id) ??
-                        docs.length;
-                      return (
-                        <div
-                          key={type}
-                          className="rounded-2xl border border-slate-200 p-4"
-                        >
-                          <div className="flex items-start justify-between">
-                            <div>
-                              <p className="text-sm uppercase tracking-wide text-slate-400">
-                                {DOCUMENT_LABELS[type] ?? type}
-                              </p>
-                              <h4 className="text-xl font-semibold text-slate-900">
-                                Version {latest.version ?? version} ·{' '}
-                                {latest.approvalState
-                                  ?.replaceAll('_', ' ')
-                                  .toLowerCase() ?? 'draft'}
-                              </h4>
-                              <p className="text-xs text-slate-500">
-                                Updated{' '}
-                                {new Date(latest.createdAt).toLocaleString(
-                                  undefined,
-                                  {
-                                    dateStyle: 'medium',
-                                    timeStyle: 'short',
-                                  },
-                                )}
-                              </p>
-                            </div>
-                            <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">
-                              {docs.length} total
-                            </span>
-                          </div>
-                          <div className="mt-4 flex flex-wrap gap-2">
-                            <button
-                              onClick={() => handlePreview(latest)}
-                              className="rounded-md border border-slate-200 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
-                            >
-                              Preview
-                            </button>
-                            <button
-                              onClick={() => handleDownload(latest)}
-                              disabled={downloadingId === latest.id}
-                              className="rounded-md bg-slate-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60"
-                            >
-                              {downloadingId === latest.id
-                                ? 'Downloading...'
-                                : 'Download'}
-                            </button>
-                            {viewerRole === 'OWNER' &&
-                            DOCUMENT_GENERATION_OPTIONS.some(
-                              (option) => option.type === latest.type,
-                            ) ? (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleRegenerate(latest.id, latest.type)
-                                }
-                                disabled={generateMutation.isPending}
-                                className="rounded-md border border-slate-200 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
-                              >
-                                Generate new version
-                              </button>
-                            ) : null}
-                          </div>
-                          {previous.length > 0 && (
-                            <section className="mt-4 border-t border-slate-100 pt-4">
-                              <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-400">
-                                Version history ({previous.length})
-                              </h4>
-                              <ul className="mt-2 space-y-2 text-xs text-slate-500">
-                                {previous.map((doc: DocumentItem) => {
-                                  const ver =
-                                    documentsGrouping.versions.get(doc.id) ?? 1;
-                                  return (
-                                    <li
-                                      key={doc.id}
-                                      className="flex items-center justify-between"
-                                    >
-                                      <span>
-                                        v{doc.version ?? ver} ·{' '}
-                                        {new Date(
-                                          doc.createdAt,
-                                        ).toLocaleDateString()}{' '}
-                                        {new Date(
-                                          doc.createdAt,
-                                        ).toLocaleTimeString([], {
-                                          hour: '2-digit',
-                                          minute: '2-digit',
-                                        })}
-                                      </span>
-                                      <button
-                                        onClick={() => handlePreview(doc)}
-                                        className="text-sky-600 hover:text-sky-500"
-                                      >
-                                        Open version {doc.version ?? ver}
-                                      </button>
-                                    </li>
-                                  );
-                                })}
-                              </ul>
-                            </section>
-                          )}
-                        </div>
-                      );
-                    },
-                  )}
-                </div>
-              ) : (
-                <p className="mt-4 text-sm text-slate-500">
-                  {documentsQuery.isLoading
-                    ? 'Fetching documents...'
-                    : 'No documents yet. Choose documents to create above.'}
-                </p>
-              )}
-            </ProjectPanel>
-
-            <section className="rounded-2xl border border-slate-200 bg-white px-6 py-4">
-              <h2 className="text-lg font-semibold text-slate-900">
-                Project summary
-              </h2>
-              <div className="mt-4 grid gap-6 lg:grid-cols-2">
-                <ProjectPanel>
-                  <h3 className="text-lg font-semibold text-slate-900">
-                    Insights
-                  </h3>
-                  <div className="mt-4 grid gap-4 md:grid-cols-2">
-                    <div className="rounded-xl border border-slate-100 p-4">
-                      <p className="text-xs uppercase tracking-wide text-slate-400">
-                        Sections to finish
-                      </p>
-                      <p className="mt-1 text-3xl font-semibold text-slate-900">
-                        {pendingSteps.length}
-                      </p>
-                      <p className="text-xs text-slate-500">
-                        {pendingSteps.length
-                          ? pendingSteps
-                              .map((id) => stepTitleMap.get(id) ?? id)
-                              .slice(0, 2)
-                              .join(', ')
-                          : 'All sections are complete'}
-                      </p>
+              <ProjectDocuments project={projectQuery.data} embedded/>
+              <details className="ndx-surface ndx-pad ndx-project-extra">
+                <summary>Decision history</summary>
+                {projectQuery.data.statusEvents?.length ? projectQuery.data.statusEvents.map(event =>
+                  <div key={event.id} className="ndx-decision">
+                    <div className="ndx-between">
+                      <strong>{PROJECT_STATUS_LABELS[event.status] ?? event.status}</strong>
+                      <small>{new Date(event.createdAt).toLocaleString()}</small>
                     </div>
-                    <div className="rounded-xl border border-slate-100 p-4">
-                      <p className="text-xs uppercase tracking-wide text-slate-400">
-                        Latest document
-                      </p>
-                      {latestDoc ? (
-                        <>
-                          <p className="mt-1 text-base font-semibold text-slate-900">
-                            {DOCUMENT_LABELS[latestDoc.type] ?? latestDoc.type}
-                          </p>
-                          <p className="text-xs text-slate-500">
-                            Generated{' '}
-                            {new Date(latestDoc.createdAt).toLocaleString(
-                              undefined,
-                              {
-                                dateStyle: 'medium',
-                                timeStyle: 'short',
-                              },
-                            )}
-                          </p>
-                        </>
-                      ) : (
-                        <p className="mt-1 text-sm text-slate-500">
-                          Create a document to see it here.
-                        </p>
-                      )}
-                    </div>
-                    <div className="rounded-xl border border-rose-100 bg-rose-50/60 p-4 md:col-span-2">
-                      <p className="text-xs uppercase tracking-wide text-rose-500">
-                        Risk summary
-                      </p>
-                      <p className="mt-1 text-sm text-rose-900">
-                        {riskSummaryText}
-                      </p>
-                    </div>
-                  </div>
-                </ProjectPanel>
-
-                <ProjectPanel>
-                  <h3 className="text-lg font-semibold text-slate-900">
-                    Recent activity
-                  </h3>
-                  <div className="mt-4 space-y-4">
-                    {timelineEvents.length ? (
-                      timelineEvents.map((event) => (
-                        <div key={event.id} className="flex gap-3">
-                          <div
-                            className={`mt-1 h-3 w-3 rounded-full ${
-                              event.type === 'section'
-                                ? 'bg-sky-500'
-                                : 'bg-emerald-500'
-                            }`}
-                          />
-                          <div>
-                            <p className="text-sm font-medium text-slate-900">
-                              {event.label}
-                            </p>
-                            <p className="text-xs text-slate-500">
-                              {new Date(event.timestamp).toLocaleString(
-                                undefined,
-                                {
-                                  dateStyle: 'medium',
-                                  timeStyle: 'short',
-                                },
-                              )}
-                              {event.meta ? ` · ${event.meta}` : ''}
-                            </p>
-                          </div>
-                        </div>
-                      ))
-                    ) : (
-                      <p className="text-sm text-slate-500">
-                        No activity yet. Save a section or create a document to
-                        see updates here.
-                      </p>
-                    )}
-                  </div>
-                </ProjectPanel>
-                <ProjectPanel>
-                  <h3 className="text-lg font-semibold text-slate-900">
-                    Risk overview
-                  </h3>
+                    <p>{event.actor?.email}{event.note && ' · ' + event.note}{event.signature && ' · Signed by ' + event.signature}</p>
+                  </div>) : <p>No project status changes recorded yet.</p>}
+              </details>
+            </>}
+            <details className="ndx-surface ndx-pad ndx-project-extra">
+              <summary>Risk overview</summary>
+              <p>{riskSummaryText}</p>
                   {riskEntries.length ? (
                     <div className="mt-4 overflow-auto">
                       <table className="w-full border-collapse text-xs">
@@ -2500,15 +1724,49 @@ export default function ProjectPage() {
                       Add risk details to see them here.
                     </p>
                   )}
-                </ProjectPanel>
-              </div>
-            </section>
 
-            <section className="rounded-2xl border border-slate-200 bg-white px-6 py-4">
-              <h2 className="text-sm font-semibold text-slate-900">
-                Reminders
-              </h2>
-              <ProjectPanel className="mt-4">
+            </details>
+            <details className="ndx-surface ndx-pad ndx-project-extra">
+              <summary>Recent activity</summary>
+                  <div className="mt-4 space-y-4">
+                    {timelineEvents.length ? (
+                      timelineEvents.map((event) => (
+                        <div key={event.id} className="flex gap-3">
+                          <div
+                            className={`mt-1 h-3 w-3 rounded-full ${
+                              event.type === 'section'
+                                ? 'bg-sky-500'
+                                : 'bg-emerald-500'
+                            }`}
+                          />
+                          <div>
+                            <p className="text-sm font-medium text-slate-900">
+                              {event.label}
+                            </p>
+                            <p className="text-xs text-slate-500">
+                              {new Date(event.timestamp).toLocaleString(
+                                undefined,
+                                {
+                                  dateStyle: 'medium',
+                                  timeStyle: 'short',
+                                },
+                              )}
+                              {event.meta ? ` · ${event.meta}` : ''}
+                            </p>
+                          </div>
+                        </div>
+                      ))
+                    ) : (
+                      <p className="text-sm text-slate-500">
+                        No activity yet. Save a section or create a document to
+                        see updates here.
+                      </p>
+                    )}
+                  </div>
+
+            </details>
+            <details className="ndx-surface ndx-pad ndx-project-extra" id="reminders" open={location.hash === '#reminders'}>
+              <summary>Reminders {remindersQuery.data?.length ? '(' + remindersQuery.data.length + ')' : ''}</summary>
                 <div className="flex items-center justify-end">
                   <button
                     onClick={() => remindersQuery.refetch()}
@@ -2517,8 +1775,8 @@ export default function ProjectPage() {
                     Refresh
                   </button>
                 </div>
-                <form
-                  className="mt-4 grid gap-3 md:grid-cols-[2fr_1fr_auto]"
+                {isOwner && <form
+                  className="mt-4 grid gap-3 md:grid-cols-[minmax(0,2fr)_minmax(0,1.4fr)_auto]"
                   onSubmit={handleReminderSubmit}
                 >
                   <input
@@ -2548,17 +1806,17 @@ export default function ProjectPage() {
                   <button
                     type="submit"
                     disabled={createReminderMutation.isPending}
-                    className="rounded-md bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-60"
+                    className="hz-button hz-button--primary"
                   >
                     Schedule reminder
                   </button>
-                </form>
+                </form>}
                 <div className="mt-4 space-y-3">
                   {remindersQuery.data?.length ? (
                     remindersQuery.data.map((reminder) => (
                       <div
                         key={reminder.id}
-                        className="flex items-center justify-between rounded-xl border border-slate-200 px-4 py-3"
+                        className="ndx-related"
                       >
                         <div>
                           <p
@@ -2582,6 +1840,7 @@ export default function ProjectPage() {
                           </p>
                         </div>
                         <button
+                          disabled={!isOwner || updateReminderMutation.isPending}
                           onClick={() =>
                             updateReminderMutation.mutate({
                               id: reminder.id,
@@ -2601,67 +1860,23 @@ export default function ProjectPage() {
                     </p>
                   )}
                 </div>
-              </ProjectPanel>
-            </section>
+
+            </details>
           </section>
         </div>
-        {templateDialogOpen && (
-          <div
-            className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/40 p-4"
-            role="presentation"
-            onMouseDown={(event) => {
-              if (event.target === event.currentTarget) {
-                setTemplateDialogOpen(false);
-              }
-            }}
-          >
-            <form
-              onSubmit={submitTemplate}
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="template-dialog-title"
-              className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl"
-            >
-              <h2
-                id="template-dialog-title"
-                className="text-lg font-semibold text-slate-900"
-              >
-                Save as template
-              </h2>
-              <label
-                htmlFor="template-name"
-                className="mt-4 block text-sm font-medium text-slate-700"
-              >
-                Template name
-              </label>
-              <input
-                id="template-name"
-                autoFocus
-                value={templateName}
-                onChange={(event) => setTemplateName(event.target.value)}
-                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-100"
-              />
-              <div className="mt-5 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setTemplateDialogOpen(false)}
-                  className="rounded-md border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={saveTemplateMutation.isPending}
-                  className="rounded-md bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
-                >
-                  {saveTemplateMutation.isPending
-                    ? 'Saving...'
-                    : 'Save template'}
-                </button>
-              </div>
-            </form>
-          </div>
-        )}
+        {templateDialogOpen && <Dialog title="Save as template" busy={saveTemplateMutation.isPending} onClose={() => setTemplateDialogOpen(false)}>
+          <form onSubmit={submitTemplate} className="ndx-stack">
+            <label className="ndx-field">Template name
+              <Input value={templateName} onChange={event => setTemplateName(event.target.value)} />
+            </label>
+            <div className="ndx-actions">
+              <Button type="button" variant="outline" onClick={() => setTemplateDialogOpen(false)}>Cancel</Button>
+              <Button type="submit" disabled={!templateName.trim() || saveTemplateMutation.isPending}>
+                {saveTemplateMutation.isPending ? 'Saving…' : 'Save template'}
+              </Button>
+            </div>
+          </form>
+        </Dialog>}
         <TemplateLibraryModal
           open={manageModalOpen}
           onClose={() => setManageModalOpen(false)}
@@ -2676,43 +1891,6 @@ export default function ProjectPage() {
           userId={user?.id}
         />
       </div>
-      <DocumentPreviewModal
-        isOpen={Boolean(previewDoc)}
-        title={
-          previewDoc
-            ? (DOCUMENT_LABELS[previewDoc.type] ?? 'Document preview')
-            : 'Document preview'
-        }
-        url={previewUrl}
-        isLoading={previewLoading}
-        onClose={closePreview}
-        details={
-          previewDoc && (
-            <DocumentReviewPanel
-              key={previewDoc.id}
-              document={
-                documentsQuery.data?.find(({ id }) => id === previewDoc.id) ??
-                previewDoc
-              }
-              versions={documentsQuery.data ?? []}
-              projectId={projectId}
-              companyId={activeCompanyId}
-              isOwner={viewerRole === 'OWNER'}
-              canReview={
-                viewerRole === 'REVIEWER' ||
-                viewerRole === 'APPROVER' ||
-                Boolean(
-                  user?.companies?.some(
-                    ({ companyId, role }) =>
-                      companyId === activeCompanyId && role === 'ADMIN',
-                  ),
-                )
-              }
-              onDownload={(format) => void handleDownload(previewDoc, format)}
-            />
-          )
-        }
-      />
     </AppShell>
   );
 }

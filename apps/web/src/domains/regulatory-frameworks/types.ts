@@ -96,6 +96,7 @@ export type EuAiActResultPayload = {
   considered_provider?: boolean;
   obligations?: Array<{ role?: string; title?: string }>;
   next_required_documents?: string[];
+  missing_information?: string[];
   missing_evidence?: string[];
   legal_references?: string[];
   reasoning_trace?: Array<{ step: number; code: string; summary: string }>;

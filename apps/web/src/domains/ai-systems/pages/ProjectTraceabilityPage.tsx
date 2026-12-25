@@ -1,9 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Link, Navigate, useParams } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Navigate, useLocation, useParams, useSearchParams } from 'react-router-dom';
+import { WorkspaceLink as Link } from '@/app/layout/WorkspaceLink';
+import { ChevronRight } from 'lucide-react';
+import { useRefreshCompliance } from '../lib/compliance';
+import '@/styles/traceability.css';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { AppShell } from '@/app/layout/AppShell';
 import { useAuth } from '@/app/providers/AuthContext';
-import { HelpTooltip } from '@/shared/components/ui/help-tooltip';
 import { RequirementMetadata } from '../components/RequirementMetadata';
 import {
   createComplianceStakeholder,
@@ -80,14 +83,18 @@ const stakeholderRoles = [
 export default function ProjectTraceabilityPage() {
   const { projectId = '' } = useParams<{ projectId: string }>();
   const { token, initializing, activeCompanyId } = useAuth();
-  const client = useQueryClient();
+  const [params, setParams] = useSearchParams();
+  const { state } = useLocation();
+  const active = params.get('item') ? 'requirements' : params.get('tab') ?? 'overview';
+  const tabs = [['overview', 'Overview'], ['requirements', 'Requirements'], ['assets', 'System assets'], ['records', 'Documentation'], ['stakeholders', 'People and lifecycle'], ['history', 'History']];
+  const view = tabs.some(([id]) => id === active) ? active : 'overview';
   const queryKey = ['traceability-model', projectId, activeCompanyId];
   const model = useQuery({
     queryKey,
     enabled: Boolean(token && projectId && activeCompanyId),
     queryFn: () => getTraceabilityModel(projectId),
   });
-  const refresh = () => client.invalidateQueries({ queryKey });
+  const refresh = useRefreshCompliance(projectId);
   const assetCreate = useMutation({
     mutationFn: (payload: Parameters<typeof createSystemAsset>[1]) =>
       createSystemAsset(projectId, payload),
@@ -137,34 +144,32 @@ export default function ProjectTraceabilityPage() {
 
   if (!initializing && !token) return <Navigate to="/login" replace />;
 
+  const failed = [assetCreate, assetUpdate, documentCreate, assessorSave, lifecycleCreate, stakeholderCreate].some(mutation => mutation.isError);
+  const base = `/projects/${projectId}`;
   return (
-    <AppShell title="Compliance traceability" projectId={projectId}>
-      <div className="hz-console-content space-y-6">
-        <header>
-          <Link
-            to={`/projects/${projectId}/advanced`}
-            className="text-sm text-slate-500 hover:text-sky-700"
-          >
-            ← Advanced tools
-          </Link>
-          <h1 className="mt-3 text-2xl font-semibold text-slate-900">
-            Compliance traceability
-          </h1>
-          <HelpTooltip className="mt-2" label="About traceability">
-            Connect system assets to permanent requirements, technical measures,
-            documentation, evidence, and assessment coverage.
-          </HelpTooltip>
-        </header>
 
-        {model.isLoading ? <p role="status">Loading traceability…</p> : null}
-        {model.isError ? (
-          <p role="alert" className="rounded-xl bg-red-50 p-4 text-red-700">
-            Unable to load the traceability model.
-          </p>
-        ) : null}
-        {model.data ? (
-          <>
-            <ScopeNotice model={model.data} />
+    <AppShell projectId={projectId}>
+      <div className="ndx-stack ndx-trace">
+        <div className="ndx-between">
+          <h2>Compliance traceability</h2>
+          <div className="ndx-actions">
+            <Link to={base + '/assessment'} className="ndx-link">Scoring</Link>
+            <Link to={base + '/compliance-package'} className="ndx-link">Audit package</Link>
+          </div>
+        </div>
+        <nav className="ndx-tabs" aria-label="Traceability views">
+          {tabs.map(([id, label]) => <button key={id} onClick={() => setParams({tab:id}, { state })} aria-current={id === view ? 'page' : undefined}>
+            {label}
+          </button>)}
+        </nav>
+        {failed && <p role="alert" className="ndx-notice">Could not save your changes. Check the fields and try again.</p>}
+        {model.isLoading && <p role="status">Loading traceability…</p>}
+        {model.isError && <p role="alert" className="ndx-notice">Unable to load the traceability model.
+          <button className="ndx-link" onClick={() => void model.refetch()}>Retry</button>
+        </p>}
+        {model.data && <>
+          <ReassessmentNotice model={model.data}/>
+          {view === 'overview' && <>
             <AssessmentContext
               model={model.data}
               pending={assessorSave.isPending}
@@ -173,8 +178,12 @@ export default function ProjectTraceabilityPage() {
               onSave={(payload) => assessorSave.mutate(payload)}
               onFinalize={(assessmentId) => finalize.mutate(assessmentId)}
             />
-            <ReassessmentNotice model={model.data} />
-            <GapRecommendations model={model.data} />
+
+            <GapRecommendations model={model.data} projectId={projectId}/>
+            <TraceabilityGraph model={model.data} projectId={projectId}/>
+            <ScopeNotice model={model.data}/>
+          </>}
+          {view === 'stakeholders' && (
             <StakeholderAndLifecycle
               model={model.data}
               stakeholderPending={stakeholderCreate.isPending}
@@ -184,6 +193,8 @@ export default function ProjectTraceabilityPage() {
               }
               onCreateLifecycle={(payload) => lifecycleCreate.mutate(payload)}
             />
+)}
+          {view === 'assets' && (
             <AssetStage
               model={model.data}
               pending={assetCreate.isPending}
@@ -192,21 +203,27 @@ export default function ProjectTraceabilityPage() {
                 assetUpdate.mutate({ assetId, lifecycleStage })
               }
             />
+)}
+          {view === 'requirements' && (
             <RequirementStage
               projectId={projectId}
               model={model.data}
               onChanged={refresh}
             />
-            <TraceabilityGraph model={model.data} />
+)}
+          {view === 'records' && (
             <DocumentationStage
               model={model.data}
               pending={documentCreate.isPending}
               onCreate={(payload) => documentCreate.mutate(payload)}
             />
+)}
+          {view === 'history' && <>
             <VersionComparison model={model.data} />
             <HistoryPanel model={model.data} />
-          </>
-        ) : null}
+
+          </>}
+        </>}
       </div>
     </AppShell>
   );
@@ -217,7 +234,7 @@ function ReassessmentNotice({ model }: { model: TraceabilityModel }) {
   return (
     <section
       role="status"
-      className="rounded-2xl border border-amber-300 bg-amber-50 p-5 text-amber-950"
+      className="ndx-surface ndx-pad ndx-warning"
     >
       <p className="font-semibold">Human reassessment required</p>
       <p className="mt-1 text-sm">
@@ -231,7 +248,7 @@ function ReassessmentNotice({ model }: { model: TraceabilityModel }) {
 
 function ScopeNotice({ model }: { model: TraceabilityModel }) {
   return (
-    <section className="grid gap-3 rounded-2xl border border-sky-200 bg-sky-50 p-5 text-sm md:grid-cols-2">
+    <section className="ndx-surface ndx-pad grid gap-3 md:grid-cols-2">
       <div>
         <p className="font-semibold text-sky-950">Included</p>
         <p className="mt-1 text-sky-900">{model.scope.included}</p>
@@ -279,13 +296,10 @@ function AssessmentContext({
     );
   }
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+    <section className="ndx-surface ndx-pad">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">
-            Assessment
-          </p>
-          <h2 className="mt-1 text-lg font-semibold text-slate-900">
+          <h2 className="ndx-trace-title">
             Coverage and assessor
           </h2>
           <p className="mt-1 text-sm text-slate-500">
@@ -320,7 +334,7 @@ function AssessmentContext({
             ? 'Assessment finalized'
             : model.finalization.ready
               ? 'Ready for human finalization'
-              : `${model.finalization.blockers.length} blocker(s) before finalization`}
+              : `${model.finalization.blockers.length} blockers before finalization`}
         </p>
         {assessment.status !== 'FINALIZED' ? (
           <button
@@ -397,17 +411,14 @@ function AssessmentContext({
   );
 }
 
-function GapRecommendations({ model }: { model: TraceabilityModel }) {
+function GapRecommendations({ model, projectId }: { model: TraceabilityModel; projectId: string }) {
   const blockers = model.gaps.filter((gap) => gap.severity === 'BLOCKER');
   const warnings = model.gaps.filter((gap) => gap.severity === 'WARNING');
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+    <section className="ndx-surface ndx-pad">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <p className="text-xs font-semibold uppercase tracking-wide text-sky-700">
-            Automated review
-          </p>
-          <h2 className="mt-1 text-lg font-semibold text-slate-900">
+          <h2 className="ndx-trace-title">
             Gap recommendations
           </h2>
           <p className="mt-1 text-sm text-slate-600">
@@ -444,6 +455,12 @@ function GapRecommendations({ model }: { model: TraceabilityModel }) {
               <p className="mt-1 text-sm text-slate-700">
                 {gap.recommendation}
               </p>
+              <Link className="ndx-row-action mt-2" to={`/projects/${projectId}/` + (gap.obligationId
+                ? 'traceability?item=' + gap.obligationId
+                : gap.category === 'ASSET' ? 'traceability?tab=assets'
+                : gap.category === 'STAKEHOLDER' || gap.category === 'LIFECYCLE' ? 'traceability?tab=stakeholders'
+                : gap.category === 'EVIDENCE' ? 'evidence'
+                : 'classification')}>Open {gap.obligationId ? 'requirement mapping' : 'details'}<ChevronRight size={14}/></Link>
             </li>
           ))}
         </ol>
@@ -477,11 +494,8 @@ function StakeholderAndLifecycle({
   const [role, setRole] = useState('PROVIDER');
   const [stage, setStage] = useState('DESIGN');
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-      <p className="text-xs font-semibold uppercase tracking-wide text-sky-700">
-        Foundation
-      </p>
-      <h2 className="mt-1 text-lg font-semibold text-slate-900">
+    <section className="ndx-surface ndx-pad">
+      <h2 className="ndx-trace-title">
         Accountable parties and lifecycle
       </h2>
       <div className="mt-5 grid gap-6 xl:grid-cols-2">
@@ -692,11 +706,8 @@ function AssetStage({
   const [type, setType] = useState('MODEL');
   const [lifecycleStage, setLifecycleStage] = useState('DESIGN');
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-      <p className="text-xs font-semibold uppercase tracking-wide text-sky-700">
-        Stage 1
-      </p>
-      <h2 className="mt-1 text-lg font-semibold text-slate-900">
+    <section className="ndx-surface ndx-pad">
+      <h2 className="ndx-trace-title">
         Describe system assets
       </h2>
       <p className="mt-1 text-sm text-slate-600">
@@ -812,25 +823,25 @@ function RequirementStage({
   model: TraceabilityModel;
   onChanged: () => void;
 }) {
+  const [params, setParams] = useSearchParams();
+  const { state } = useLocation();
+  const selected = model.obligations.find(item => item.id === params.get('item')) ?? model.obligations[0];
   return (
-    <section className="space-y-4">
+    <section className="ndx-stack">
       <div>
-        <p className="text-xs font-semibold uppercase tracking-wide text-sky-700">
-          Stage 2
-        </p>
-        <h2 className="mt-1 text-lg font-semibold text-slate-900">
+        <h2 className="ndx-trace-title">
           Link requirements and measures
         </h2>
       </div>
-      {model.obligations.map((obligation) => (
-        <RequirementCard
-          key={obligation.id}
-          projectId={projectId}
-          model={model}
-          obligation={obligation}
-          onChanged={onChanged}
-        />
-      ))}
+      {selected && <div className="ndx-split ndx-trace-mapping">
+        <nav className="ndx-surface" aria-label="Requirement mappings">
+          {model.obligations.map(item => <button className="ndx-row" key={item.id} aria-current={selected.id === item.id ? 'location' : undefined}
+            onClick={() => setParams({ item: item.id }, { state })}>
+            <span><strong>{item.obligation.title}</strong><small>{item.obligation.aiActArticle}</small></span><ChevronRight size={16}/>
+          </button>)}
+        </nav>
+        <RequirementCard projectId={projectId} model={model} key={selected.id} obligation={selected} onChanged={onChanged}/>
+      </div>}
       {!model.obligations.length ? (
         <div className="rounded-2xl border border-amber-200 bg-amber-50 p-5 text-sm text-amber-900">
           Complete Classification to generate applicable requirements.
@@ -873,10 +884,11 @@ function RequirementCard({
     onSuccess: onChanged,
   });
   return (
-    <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+    <article className="ndx-surface ndx-pad">
       <h3 className="font-semibold text-slate-900">
         {obligation.obligation.title}
       </h3>
+      <Link to={`/projects/${projectId}/requirements#requirement-${obligation.id}`} className="ndx-row-action mt-2">Open requirement<ChevronRight size={14}/></Link>
       <RequirementMetadata
         className="mt-1"
         requirement={obligation.obligation}
@@ -906,7 +918,7 @@ function RequirementCard({
           </div>
           {!model.assets.length ? (
             <p className="mt-2 text-sm text-slate-500">
-              Add a system asset in Stage 1 first.
+              Add a system asset first.
             </p>
           ) : (
             <button
@@ -1000,13 +1012,10 @@ function RequirementCard({
   );
 }
 
-function TraceabilityGraph({ model }: { model: TraceabilityModel }) {
+function TraceabilityGraph({ model, projectId }: { model: TraceabilityModel; projectId: string }) {
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-      <p className="text-xs font-semibold uppercase tracking-wide text-sky-700">
-        Relationship graph
-      </p>
-      <h2 className="mt-1 text-lg font-semibold text-slate-900">
+    <section className="ndx-surface ndx-pad">
+      <h2 className="ndx-trace-title">
         Assets → requirements → controls → evidence → assessment
       </h2>
       <p className="mt-1 text-sm text-slate-600">
@@ -1014,7 +1023,7 @@ function TraceabilityGraph({ model }: { model: TraceabilityModel }) {
         requirement.
       </p>
       <div
-        className="mt-4 space-y-3 overflow-x-auto pb-2"
+        className="mt-4 space-y-3"
         aria-label="Compliance relationship graph"
       >
         {model.obligations.map((item) => {
@@ -1060,7 +1069,7 @@ function TraceabilityGraph({ model }: { model: TraceabilityModel }) {
           return (
             <div
               key={item.id}
-              className="grid min-w-[1050px] grid-cols-[1fr_auto_1fr_auto_1fr_auto_1fr_auto_1fr] items-stretch gap-2"
+              className="ndx-trace-graph"
             >
               {nodes.map((node, index) => (
                 <div key={`${item.id}-${node.type}`} className="contents">
@@ -1075,13 +1084,13 @@ function TraceabilityGraph({ model }: { model: TraceabilityModel }) {
                       {node.type}
                     </p>
                     <p className="mt-1 text-sm font-medium text-slate-900">
-                      {node.value}
+                      {node.type === 'Requirement' ? <Link className="ndx-link" to={`/projects/${projectId}/traceability?item=${item.id}`}>{node.value}</Link> : node.value}
                     </p>
                   </div>
                   {index < nodes.length - 1 ? (
                     <span
                       aria-hidden="true"
-                      className="self-center text-xl text-sky-500"
+                      className="ndx-trace-arrow"
                     >
                       →
                     </span>
@@ -1128,11 +1137,8 @@ function DocumentationStage({
     form.reset();
   };
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-      <p className="text-xs font-semibold uppercase tracking-wide text-sky-700">
-        Stage 3
-      </p>
-      <h2 className="mt-1 text-lg font-semibold text-slate-900">
+    <section className="ndx-surface ndx-pad">
+      <h2 className="ndx-trace-title">
         Document evidence and gaps
       </h2>
       <div className="mt-4 grid gap-3 md:grid-cols-2">
@@ -1261,11 +1267,11 @@ function VersionComparison({ model }: { model: TraceabilityModel }) {
   const to =
     versions.find((entry) => entry.id === toVersion) ?? versions.at(-1)!;
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+    <section className="ndx-surface ndx-pad">
       <p className="text-xs font-semibold uppercase tracking-wide text-sky-700">
         Assessment comparison
       </p>
-      <h2 className="mt-1 text-lg font-semibold text-slate-900">
+      <h2 className="ndx-trace-title">
         What changed between versions
       </h2>
       <p className="mt-1 text-sm text-slate-600">
@@ -1312,11 +1318,11 @@ function VersionComparison({ model }: { model: TraceabilityModel }) {
 
 function HistoryPanel({ model }: { model: TraceabilityModel }) {
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+    <section className="ndx-surface ndx-pad">
       <p className="text-xs font-semibold uppercase tracking-wide text-sky-700">
         Append-only history
       </p>
-      <h2 className="mt-1 text-lg font-semibold text-slate-900">
+      <h2 className="ndx-trace-title">
         Traceability change history
       </h2>
       <p className="mt-1 text-sm text-slate-600">

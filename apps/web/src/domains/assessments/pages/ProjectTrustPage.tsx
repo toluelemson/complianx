@@ -1,6 +1,9 @@
 // Assessments domain route.
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useLocation, useParams } from 'react-router-dom';
+import { useMemo, useRef, useState } from 'react';
+import { useParams } from 'react-router-dom';
+import { WorkspaceLink as Link } from '@/app/layout/WorkspaceLink';
+import { Button } from '@/shared/components/ui/button';
+import { displayLabel } from '@/shared/utilities/display';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { AppShell } from '@/app/layout/AppShell';
@@ -28,7 +31,6 @@ import type {
 import { STEP_CONFIG } from '@/domains/ai-systems/constants/steps';
 import { useAnimatedNumber } from '@/shared/hooks/useAnimatedNumber';
 import { Panel } from '@/shared/components/ui/panel';
-import { HelpTooltip } from '@/shared/components/ui/help-tooltip';
 
 type ArtifactPurpose = 'GENERIC' | 'DATASET' | 'MODEL';
 
@@ -43,26 +45,7 @@ export default function ProjectTrustPage() {
   const { projectId: routeProjectId } = useParams<{ projectId: string }>();
   const projectId = routeProjectId ?? '';
   const queryClient = useQueryClient();
-  const { user, activeCompanyId, setActiveCompany } = useAuth();
-  const location = useLocation();
-  const canApprove = user?.role === 'REVIEWER' || user?.role === 'ADMIN';
-
-  useEffect(() => {
-    const paramsCompanyId = new URLSearchParams(location.search).get(
-      'companyId',
-    );
-    const hasMembership =
-      !user?.companies?.length ||
-      user?.companies?.some((company) => company.companyId === paramsCompanyId);
-    if (
-      paramsCompanyId &&
-      paramsCompanyId !== activeCompanyId &&
-      hasMembership
-    ) {
-      setActiveCompany(paramsCompanyId);
-    }
-  }, [location.search, activeCompanyId, setActiveCompany, user?.companies]);
-
+  const { activeCompanyId } = useAuth();
   const projectQuery = useQuery<TrustProjectDetail>({
     queryKey: ['project', projectId, activeCompanyId],
     queryFn: () => getTrustProject(projectId),
@@ -80,7 +63,7 @@ export default function ProjectTrustPage() {
     enabled: Boolean(projectId && activeCompanyId),
     queryFn: () => listTrustMetrics(projectId),
   });
-  const viewerRole = projectQuery.data?.viewerRole ?? 'OWNER';
+  const viewerRole = projectQuery.data?.viewerRole;
   const isOwner = viewerRole === 'OWNER';
 
   const robustnessMetrics = useMemo(
@@ -519,45 +502,18 @@ export default function ProjectTrustPage() {
   );
 
   return (
-    <AppShell
-      title={
-        projectQuery.data?.name
-          ? `${projectQuery.data.name} · Trust Monitoring`
-          : 'Trust Monitoring'
-      }
-    >
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <HelpTooltip className="mt-2" label="About trust monitoring">
-            Monitor fairness, robustness, and drift independently from document
-            generation. Upload evidence to a saved section for traceability.
-          </HelpTooltip>
-          {attachmentSection ? (
-            <p className="text-xs text-slate-400">
-              Evidence will be attached to{' '}
-              {sectionTitleMap.get(attachmentSection.name) ??
-                attachmentSection.name}
-              .
-            </p>
-          ) : null}
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Link
-            to={`/projects/${projectId}`}
-            className="rounded-md border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
-          >
-            ← Back to NeuralDocx
-          </Link>
-          <button
-            onClick={() => trustMetricsQuery.refetch()}
-            className="rounded-md border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
-          >
+    <AppShell projectId={projectId}>
+      <div className="ndx-page-heading">
+        <h2>Trust assessment</h2>
+        <div className="ndx-actions">
+          <Link to={`/projects/${projectId}/evidence`} className="ndx-link">Evidence</Link>
+          <Button variant="outline" size="sm" onClick={() => void trustMetricsQuery.refetch()} disabled={trustMetricsQuery.isFetching}>
             Refresh metrics
-          </button>
+          </Button>
         </div>
       </div>
-
-      <div className="mt-8 grid gap-6 lg:grid-cols-[2fr_1fr]">
+      {trustMetricsQuery.isError && <p className="ndx-notice mb-4" role="alert">Could not load trust metrics. Refresh metrics to retry.</p>}
+      <div className="ndx-split ndx-trust">
         <section className="space-y-6">
           <Panel>
             <div className="flex items-center justify-between">
@@ -574,6 +530,7 @@ export default function ProjectTrustPage() {
               ) : trustMetricsQuery.data?.length ? (
                 trustMetricsQuery.data.map((metric) => (
                   <MetricCard
+                    canEdit={isOwner}
                     key={metric.id}
                     metric={metric}
                     onDeleteMetric={() =>
@@ -671,7 +628,7 @@ export default function ProjectTrustPage() {
                         event.target.value ? event.target.value : null,
                       )
                     }
-                    className="mt-1 w-full rounded-md border border-slate-200 px-3 py-2 text-sm"
+                    className="ndx-control w-full"
                   >
                     <option value="">Select metric</option>
                     {trustMetricsQuery.data?.map((metric) => (
@@ -798,7 +755,7 @@ export default function ProjectTrustPage() {
                       className="mt-1 text-xs text-slate-600"
                     />
                   </div>
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid gap-2 sm:grid-cols-3">
                     <input
                       value={robustPredBase}
                       onChange={(event) =>
@@ -1104,27 +1061,13 @@ export default function ProjectTrustPage() {
         </section>
 
         <aside className="space-y-6">
-          <div className="rounded-2xl border border-slate-200 bg-white p-6">
-            <p className="text-xs uppercase tracking-wide text-slate-400">
-              Project status
-            </p>
-            <p className="mt-2 text-2xl font-semibold text-slate-900">
-              {projectQuery.data?.workflowStatus ?? '—'}
-            </p>
-            <p className="text-xs text-slate-500">
-              Updated{' '}
-              {projectQuery.data?.updatedAt
-                ? new Date(projectQuery.data.updatedAt).toLocaleString(
-                    undefined,
-                    {
-                      dateStyle: 'medium',
-                      timeStyle: 'short',
-                    },
-                  )
-                : '—'}
-            </p>
+          <div className="ndx-surface ndx-pad ndx-stack">
+            <h3>Project status</h3>
+            <p>{displayLabel(projectQuery.data?.workflowStatus) || '—'}</p>
+            {projectQuery.data?.updatedAt && <small>Updated {new Date(projectQuery.data.updatedAt).toLocaleString()}</small>}
+            <Link to={`/projects/${projectId}/review-approval`} className="ndx-link">Review and approval</Link>
           </div>
-          <div className="rounded-2xl border border-slate-200 bg-white p-6 space-y-4">
+          <div className="ndx-surface ndx-pad ndx-stack">
             <div>
               <p className="text-sm font-semibold text-slate-900">
                 Evidence destination
@@ -1137,13 +1080,13 @@ export default function ProjectTrustPage() {
             <select
               value={resolvedAttachmentSectionId}
               onChange={(event) => setAttachmentSectionId(event.target.value)}
-              className="w-full rounded-md border border-slate-200 px-3 py-2 text-sm"
+              className="ndx-control w-full"
             >
               {sectionsQuery.data?.length ? (
                 sectionsQuery.data.map((section) => (
                   <option key={section.id} value={section.id}>
                     {sectionTitleMap.get(section.name) ?? section.name} ·{' '}
-                    {section.workflowStatus}
+                    {displayLabel(section.workflowStatus)}
                   </option>
                 ))
               ) : (
@@ -1152,8 +1095,7 @@ export default function ProjectTrustPage() {
             </select>
             {!sectionsQuery.data?.length && (
               <p className="text-xs text-rose-500">
-                Save at least one section from the NeuralDocx workspace to store
-                trust evidence.
+                Save a <Link className="ndx-link" to={`/projects/${projectId}/compliance-workspace`}>project section</Link> to store trust evidence.
               </p>
             )}
             {attachmentSection && (
@@ -1167,22 +1109,6 @@ export default function ProjectTrustPage() {
               </p>
             )}
           </div>
-          <div className="rounded-2xl border border-slate-200 bg-white p-6">
-            <p className="text-sm font-semibold text-slate-900">
-              Need approvals?
-            </p>
-            <p className="mt-1 text-xs text-slate-500">
-              Reviewers ({canApprove ? 'you have' : 'requires reviewer role'})
-              can sign off on section status changes in the NeuralDocx
-              workspace.
-            </p>
-            <Link
-              to={`/projects/${projectId}`}
-              className="mt-3 inline-flex items-center justify-center rounded-md border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              Manage documentation →
-            </Link>
-          </div>
         </aside>
       </div>
     </AppShell>
@@ -1191,6 +1117,7 @@ export default function ProjectTrustPage() {
 
 type MetricCardProps = {
   metric: TrustMetric;
+  canEdit: boolean;
   onDeleteMetric: () => void;
   onDeleteSample: (sampleId: string) => void;
   disableMetricActions: boolean;
@@ -1228,6 +1155,7 @@ function MetricSummaryRow({ metric }: { metric: TrustMetric }) {
 
 function MetricCard({
   metric,
+  canEdit,
   onDeleteMetric,
   onDeleteSample,
   disableMetricActions,
@@ -1271,7 +1199,7 @@ function MetricCard({
               onDeleteSample(latestSample.id);
             }
           }}
-          disabled={!latestSample || disableSampleActions}
+          disabled={!canEdit || !latestSample || disableSampleActions}
           className="rounded border border-slate-200 px-2 py-0.5 hover:bg-slate-100 disabled:opacity-50"
         >
           Delete latest sample
@@ -1285,7 +1213,7 @@ function MetricCard({
               onDeleteMetric();
             }
           }}
-          disabled={disableMetricActions}
+          disabled={!canEdit || disableMetricActions}
           className="rounded border border-rose-200 px-2 py-0.5 text-rose-600 hover:bg-rose-50 disabled:opacity-60"
         >
           Delete metric

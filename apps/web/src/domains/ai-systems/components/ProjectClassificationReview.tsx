@@ -2,6 +2,9 @@ import { useState, type FormEvent } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { useAuth } from '@/app/providers/AuthContext';
+import { Input } from '@/shared/components/ui/input';
+import { Textarea } from '@/shared/components/ui/textarea';
+import { Button } from '@/shared/components/ui/button';
 import type { ProjectDetail } from '@complianx/contracts/ai-systems';
 import { reviewClassification, type PreliminaryClassification } from '../api';
 
@@ -57,55 +60,57 @@ export function ProjectClassificationReview({
   }
 
   return (
-    <section className="mt-6 rounded-xl border border-slate-200 p-4">
-      <h2 className="font-semibold text-slate-900">
+    <section className="ndx-assessment-block">
+      <h3>
         Record classification review
-      </h2>
-      <div className="mt-3 flex flex-wrap gap-3">
-        <button
+      </h3>
+      <div className="flex flex-wrap gap-3">
+        <Button
           type="button"
-          className="hz-button hz-button--outline"
+          size="sm"
           disabled={review.isPending}
           onClick={() => review.mutate({ status: 'REVIEWED' })}
         >
           Mark reviewed
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
-          className="hz-button hz-button--outline"
+          size="sm"
+          variant="outline"
+          disabled={review.isPending}
           aria-expanded={override}
           onClick={() => setOverride(!override)}
         >
           Override result
-        </button>
+        </Button>
       </div>
       {override && (
         <form className="mt-3 grid gap-3" onSubmit={submitOverride}>
-          <label>
+          <label className="ndx-field">
             Classification category
-            <input
-              className="ml-2 rounded border border-slate-300 p-2"
+            <Input
+              disabled={review.isPending}
               required
               value={category}
               onChange={(event) => setCategory(event.target.value)}
             />
           </label>
-          <label>
+          <label className="ndx-field">
             Reason for override
-            <textarea
-              className="mt-1 block w-full rounded border border-slate-300 p-2"
+            <Textarea
+              disabled={review.isPending}
               required
               value={reason}
               onChange={(event) => setReason(event.target.value)}
             />
           </label>
-          <button
+          <Button
             type="submit"
-            className="hz-button hz-button--outline justify-self-start"
-            disabled={review.isPending}
+            className="justify-self-start"
+            disabled={review.isPending || !reason.trim() || !category.trim()}
           >
             Save override
-          </button>
+          </Button>
         </form>
       )}
     </section>

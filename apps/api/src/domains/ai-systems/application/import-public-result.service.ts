@@ -91,6 +91,7 @@ export class ImportPublicResultService {
         data: {
           assessmentId: assessment.id,
           category: String(result.result_kind ?? 'action_required'),
+          inputFacts: answers as Prisma.InputJsonValue,
           resultSnapshot: result as Prisma.InputJsonValue,
           reasoningTrace: (result.reasoning_trace ??
             []) as Prisma.InputJsonValue,

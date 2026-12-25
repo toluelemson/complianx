@@ -11,7 +11,7 @@ export function AppProviders({ children }: { children: ReactNode }) {
       <AuthProvider>
         <QueryClientProvider client={queryClient}>
           {children}
-          <Toaster position="top-right" />
+          <Toaster position="bottom-center" toastOptions={{ className: 'ndx-toast' }} />
         </QueryClientProvider>
       </AuthProvider>
     </BrowserRouter>

@@ -8,8 +8,12 @@ import { IsDateString, IsEnum, ValidateIf, IsString } from 'class-validator';
 
 export class UpdateObligationDto {
   @ValidateIf((_object, value) => value !== undefined)
+  @IsString()
+  expectedClassificationId?: string;
+
+  @ValidateIf((_object, value) => value !== undefined)
   @IsEnum(ObligationStatus)
-  @Transform(({ value }) =>
+  @Transform(({ value }: { value: unknown }) =>
     value === 'READY_FOR_REVIEW'
       ? ObligationStatus.READY
       : value === 'SATISFIED'

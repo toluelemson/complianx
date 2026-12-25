@@ -1,4 +1,9 @@
 import { useState } from 'react';
+import { Dialog } from '@/shared/components/ui/dialog';
+import { Input } from '@/shared/components/ui/input';
+import { Textarea } from '@/shared/components/ui/textarea';
+import { Button } from '@/shared/components/ui/button';
+import { displayLabel } from '@/shared/utilities/display';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import type {
@@ -12,7 +17,7 @@ import {
   listProjectReviewers,
   runProjectWorkflowAction,
 } from '../api';
-import { STEP_CONFIG } from '../constants/steps';
+import { STEP_CONFIG, sectionTitle } from '../constants/steps';
 import { useProjectWorkflow } from '../hooks/useProjectWorkflow';
 import {
   canApproveProject,
@@ -34,39 +39,37 @@ export function ProjectReviewControls({
   const [reviewerChoice, setReviewerChoice] = useState<string>();
   const [approverChoice, setApproverChoice] = useState<string>();
   const [reviewMessage, setReviewMessage] = useState('');
+  const [changes, setChanges] = useState(false);
   const [signature, setSignature] = useState('');
   const [showSignature, setShowSignature] = useState(false);
   const role = project.viewerRole ?? 'MEMBER';
   const status = project.workflowStatus ?? 'DRAFT';
   const owner = role === 'OWNER';
-  const admin = user?.role === 'ADMIN';
-  const canStartReview = canStartProjectReview(role, user?.role);
-  const canApprove = canApproveProject(role, user?.role);
-  const canRequestChanges = canRequestProjectChanges(role, user?.role);
+  const membershipRole = user?.companies?.find(m => m.companyId === activeCompanyId)?.role;
+  const admin = membershipRole === 'ADMIN' || user?.role === 'ADMIN';
+  const userRole = admin ? 'ADMIN' : membershipRole;
+  const canStartReview = canStartProjectReview(role, userRole);
+  const canApprove = canApproveProject(role, userRole);
+  const canRequestChanges = canRequestProjectChanges(role, userRole);
   const monetizationEnabled =
     import.meta.env.VITE_MONETIZATION_ENABLED !== 'false';
   const plan = useQuery({
-    queryKey: ['billing', 'plan'],
-    enabled: monetizationEnabled,
+    queryKey: ['billing', 'plan', activeCompanyId],
+    enabled: monetizationEnabled && Boolean(activeCompanyId),
     queryFn: getBillingPlan,
   });
   const isPaidPlan =
-    !monetizationEnabled || (plan.data?.plan ?? 'FREE') !== 'FREE';
+    !monetizationEnabled || (plan.data?.limits.reviewApproval ?? (plan.data?.plan ?? 'FREE') !== 'FREE');
   const reviewers = useQuery({
     queryKey: ['projectReviewers', project.id, activeCompanyId],
     enabled: Boolean(owner && project.companyId && activeCompanyId),
     queryFn: () => listProjectReviewers(project.id),
   });
-  const availableReviewers = (reviewers.data ?? []).filter(({ role }) =>
-    ['REVIEWER', 'ADMIN'].includes(role),
-  );
-  const availableApprovers = (reviewers.data ?? []).filter(({ role }) =>
-    ['APPROVER', 'ADMIN'].includes(role),
-  );
-  const reviewerId =
-    (reviewerChoice ?? project.reviewerId ?? availableReviewers[0]?.id) || null;
-  const approverId =
-    (approverChoice ?? project.approverId ?? availableApprovers[0]?.id) || null;
+  const assigned = [project.reviewer, project.approver].filter(person => person != null);
+  const candidates = [...new Map([...assigned, ...(reviewers.data ?? [])].map(person => [person.id, person])).values()];
+  const availableReviewers = candidates.filter(person => person.id === project.reviewerId || ['REVIEWER', 'ADMIN'].includes(person.role));
+  const reviewerId = (reviewerChoice ?? project.reviewerId) || null;
+  const approverId = (approverChoice ?? project.approverId) || null;
   const sectionByName = new Map(
     sections.map((section) => [section.name, section]),
   );
@@ -92,7 +95,7 @@ export function ProjectReviewControls({
       .filter((section) => !documentationIds.has(section.id))
       .map((section) => ({
         stepId: section.id,
-        title: section.name,
+        title: sectionTitle(section.name),
         missing: 0,
         status: section.workflowStatus,
       })),
@@ -100,8 +103,8 @@ export function ProjectReviewControls({
   const allFieldsComplete = documentationSteps.every(
     (step) => step.missing === 0,
   );
-  const invalidate = () => {
-    void Promise.all([
+  const invalidate = async () => {
+    await Promise.all([
       client.invalidateQueries({
         queryKey: ['project', project.id, activeCompanyId],
       }),
@@ -129,7 +132,8 @@ export function ProjectReviewControls({
     reviewMessage,
     onPaywall: () => window.dispatchEvent(new Event('paywall')),
     onSuccess: () => {
-      invalidate();
+      void invalidate();
+      setChanges(false);
       setShowSignature(false);
       setSignature('');
       setReviewMessage('');
@@ -149,8 +153,8 @@ export function ProjectReviewControls({
         endpoint: `/sections/${id}/workflow/${action}`,
         body: signature ? { signature } : {},
       }),
-    onSuccess: () => {
-      invalidate();
+    onSuccess: async () => {
+      await invalidate();
       toast.success('Section review updated');
     },
     onError: () => toast.error('Unable to update section review'),
@@ -175,7 +179,10 @@ export function ProjectReviewControls({
       <ReviewApprovalPanel
         trackableSteps={trackableSteps}
         projectStatusLabel={status}
-        projectStatusDisplay={status.replaceAll('_', ' ').toLowerCase()}
+        projectStatusDisplay={displayLabel(status)}
+        sections={sections}
+        isPaidPlan={isPaidPlan}
+        pending={workflow.isPending}
         onSendForReview={workflow.sendForReview}
         sendForReviewLabel={
           starting
@@ -185,23 +192,21 @@ export function ProjectReviewControls({
               : 'Send for review'
         }
         onApprove={() => setShowSignature(true)}
-        onRequestChanges={workflow.requestChanges}
+        onRequestChanges={() => setChanges(true)}
         reviewerId={reviewerId}
         approverId={approverId}
         onReviewerChange={setReviewerChoice}
         onApproverChange={setApproverChoice}
         reviewMessage={reviewMessage}
         setReviewMessage={setReviewMessage}
-        reviewers={reviewers.data ?? []}
+        reviewers={candidates}
         availableReviewers={availableReviewers}
-        canAssignSelf={owner && (user?.role === 'REVIEWER' || admin)}
+        canAssignSelf={owner && (membershipRole === 'REVIEWER' || admin) && availableReviewers.some(member => member.id === user?.id)}
         canSendForReview={owner || canStartReview}
         canStartReview={canStartReview}
         sendForReviewDisabled={!isPaidPlan || workflow.isPending || !canSubmit}
-        canApprove={canApprove && isPaidPlan && !workflow.isPending}
-        canRequestChanges={
-          canRequestChanges && isPaidPlan && !workflow.isPending
-        }
+        canApprove={canApprove}
+        canRequestChanges={canRequestChanges}
         disableAssignmentFields={assignmentsLocked || !owner}
         userId={user?.id}
         projectId={project.id}
@@ -212,42 +217,30 @@ export function ProjectReviewControls({
           sectionAction.mutate({ id: sectionId, action, signature })
         }
       />
-      {showSignature && (
-        <form
-          className="rounded-xl border border-slate-200 bg-white p-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (isValidApprovalSignature(signature))
-              workflow.approveWithSignature(signature.trim());
-          }}
-        >
-          <label className="block text-sm font-medium">
-            Signature
-            <input
-              required
-              className="mt-1 block w-full rounded border border-slate-300 p-2"
-              value={signature}
-              onChange={(event) => setSignature(event.target.value)}
-            />
+      {showSignature && <Dialog title="Approve project" onClose={() => setShowSignature(false)} busy={workflow.isPending}>
+        <form className="ndx-stack" onSubmit={event => {
+          event.preventDefault();
+          if (!workflow.isPending && isValidApprovalSignature(signature)) workflow.approveWithSignature(signature.trim());
+        }}>
+          <p>Sign to approve the current project version and its reviewed sections.</p>
+          <label className="ndx-field">Signature
+            <Input required value={signature} disabled={workflow.isPending} onChange={event => setSignature(event.target.value)} />
           </label>
-          <div className="mt-3 flex gap-2">
-            <button
-              className="hz-button hz-button--primary"
-              type="submit"
-              disabled={!signature.trim() || workflow.isPending}
-            >
-              Record approval
-            </button>
-            <button
-              className="hz-button hz-button--outline"
-              type="button"
-              onClick={() => setShowSignature(false)}
-            >
-              Cancel
-            </button>
+          <div className="ndx-actions">
+            <Button type="button" variant="outline" disabled={workflow.isPending} onClick={() => setShowSignature(false)}>Cancel</Button>
+            <Button type="submit" disabled={!signature.trim() || workflow.isPending}>Record approval</Button>
           </div>
         </form>
-      )}
+      </Dialog>}
+      {changes && <Dialog title="Request changes" onClose={() => setChanges(false)} busy={workflow.isPending}>
+        <label className="ndx-field">What needs to change?
+          <Textarea value={reviewMessage} disabled={workflow.isPending} onChange={event => setReviewMessage(event.target.value)} />
+        </label>
+        <div className="ndx-actions">
+          <Button variant="outline" disabled={workflow.isPending} onClick={() => setChanges(false)}>Cancel</Button>
+          <Button disabled={!reviewMessage.trim() || workflow.isPending} onClick={workflow.requestChanges}>Send request</Button>
+        </div>
+      </Dialog>}
     </>
   );
 }

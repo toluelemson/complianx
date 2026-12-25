@@ -5,6 +5,7 @@ import { useAuth } from '@/app/providers/AuthContext';
 import { Hero } from '@/domains/marketing/components/Hero';
 import { FaqSection } from '@/domains/marketing/components/FaqSection';
 import { Navbar } from '@/domains/marketing/components/Navbar';
+import '@/styles/homepage-pricing.css';
 import { PricingSection } from '@/domains/marketing/components/PricingSection';
 import { CTASection } from '@/domains/marketing/components/CTASection';
 import { TrialModal } from '@/domains/marketing/components/TrialModal';
@@ -131,20 +132,19 @@ export default function LandingPage() {
   }
 
   return (
-    <div className="min-h-screen bg-[var(--cx-canvas)] text-[var(--cx-text)]">
+    <div className="ndx-marketing min-h-screen bg-[var(--cx-canvas)] text-[var(--cx-text)]">
+      <a href="#main" className="ndx-skip">Skip to content</a>
       <Navbar />
-
-      <main className="relative z-10">
-          <Hero />
-          <VideoSection
-            onOpenTrial={() => openTrialModal('video', true)}
-            videoSrc={DEMO_VIDEO_SRC}
-          />
-          <PricingSection />
-          <FaqSection />
-          <CTASection />
+      <main id="main" className="relative z-10">
+      <Hero />
+      <VideoSection
+        onOpenTrial={() => openTrialModal('video', true)}
+        videoSrc={DEMO_VIDEO_SRC}
+      />
+      <PricingSection />
+      <FaqSection />
+      <CTASection />
       </main>
-
       <TrialModal
         isOpen={trialModalOpen}
         onClose={closeTrialModal}

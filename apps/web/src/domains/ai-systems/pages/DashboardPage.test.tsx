@@ -21,10 +21,10 @@ vi.mock('@/app/layout/AppShell', () => ({
 vi.mock('../components/NewProjectModal', () => ({
   NewProjectModal: (props: {
     isOpen: boolean;
-    onSubmit: (values: { name: string }) => void;
+    onSubmit: (values: { name: string }, continueToAssessment: boolean) => void;
   }) =>
     props.isOpen ? (
-      <button type="button" onClick={() => props.onSubmit({ name: 'System' })}>
+      <button type="button" onClick={() => props.onSubmit({ name: 'System' }, true)}>
         Submit system
       </button>
     ) : null,
@@ -69,12 +69,12 @@ describe('AI system onboarding entry', () => {
       </QueryClientProvider>,
     );
 
-    expect(await screen.findByText('Your first 30 minutes')).toBeVisible();
+    expect(await screen.findByText('Register your first AI system')).toBeVisible();
     expect(
       screen.getByRole('link', { name: 'Try a safe fictional example' }),
     ).toHaveAttribute('href', '/demo/loan-approval-ai');
     fireEvent.click(
-      screen.getByRole('button', { name: 'Add your first AI system' }),
+      screen.getByRole('button', { name: 'Add an AI system' }),
     );
     expect(screen.getByRole('button', { name: 'Submit system' })).toBeVisible();
   });
@@ -149,4 +149,51 @@ describe('AI system onboarding entry', () => {
       '/projects/system-1/ai-system-profile',
     );
   });
+
+  it.each([
+    { savedCount: 6, expectedProgress: '100%' },
+    { savedCount: 5, expectedProgress: '83%' },
+  ])(
+    'shows $expectedProgress for $savedCount saved documentation sections plus evidence',
+    async ({ savedCount, expectedProgress }) => {
+      const timestamp = '2026-01-01T00:00:00.000Z';
+      const savedSections = [
+        'system_overview',
+        'model_info',
+        'data_governance',
+        'risk_assessment',
+        'human_oversight',
+        'monitoring',
+      ].slice(0, savedCount);
+      mockedApi.listProjects.mockResolvedValue([
+        {
+          id: 'system-1',
+          name: 'Retail assistant',
+          viewerRole: 'OWNER',
+          sections: [...savedSections, 'evidence'].map((name) => ({
+            id: name,
+            name,
+            updatedAt: timestamp,
+          })),
+          documents: [],
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        },
+      ]);
+
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <DashboardPage />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+
+      const row = await screen.findByRole('row', { name: /Retail assistant/i });
+      expect(row).toHaveTextContent(expectedProgress);
+    },
+  );
 });

@@ -41,10 +41,18 @@ export class EmailService {
     await this.sendEmail(email, subject, body);
   }
 
-  async sendVerificationEmail(email: string, token: string) {
+  async sendVerificationEmail(
+    email: string,
+    token: string,
+    publicResultId?: string,
+  ) {
+    const result =
+      publicResultId && /^public_[a-f0-9]{20}$/.test(publicResultId)
+        ? `&result=${encodeURIComponent(publicResultId)}`
+        : '';
     const verificationLink = `${
       process.env.FRONTEND_URL ?? 'http://localhost:5173'
-    }/verify-email?token=${token}`;
+    }/verify-email?token=${encodeURIComponent(token)}${result}`;
     const subject = 'Verify your NeuralDocx email';
     const body = `Please confirm your email address for NeuralDocx by clicking the link below:\n\n${verificationLink}\n\nIf you did not create an account, you can ignore this email.`;
     await this.sendEmail(email, subject, body);

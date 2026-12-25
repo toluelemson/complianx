@@ -1,500 +1,183 @@
 import { useState } from 'react';
-import { Link, Navigate, useParams } from 'react-router-dom';
+import { Navigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import toast from 'react-hot-toast';
+import { ArrowRight, CheckCircle2, Download, FileArchive, ShieldCheck } from 'lucide-react';
 import { AppShell } from '@/app/layout/AppShell';
+import { WorkspaceLink } from '@/app/layout/WorkspaceLink';
 import { useAuth } from '@/app/providers/AuthContext';
-import { HelpTooltip } from '@/shared/components/ui/help-tooltip';
-import type {
-  DocumentItem,
-  ProjectDetail,
-} from '@complianx/contracts/ai-systems';
+import { Button } from '@/shared/components/ui/button';
+import { Status } from '@/shared/components/ui/workspace';
+import { displayLabel } from '@/shared/utilities/display';
 import {
-  approveDocument,
-  submitDocumentReview,
-  rejectDocument,
-  getProject,
-  getProjectDocuments,
-  getProjectWorkflowSummary,
-  createCompliancePackage,
-  downloadCompliancePackage,
-  listCompliancePackages,
-  verifyCompliancePackage,
+  createCompliancePackage, downloadCompliancePackage, getPackageReadiness, getProject,
+  listCompliancePackages, verifyCompliancePackage, type CompliancePackageRecord,
 } from '../api';
-import { DOCUMENT_LABELS } from '../constants/documents';
-import {
-  getPackageGapAction,
-  getPackageReadinessFailure,
-} from '../lib/package-readiness-errors';
+import { ProjectDocuments } from '../components/ProjectDocuments';
+import { projectFiles } from '../lib/compliance';
+import { getPackageGapAction, getPackageReadinessFailure } from '../lib/package-readiness-errors';
+import '@/styles/report.css';
+
+function SavedExport({ record, projectId }: { record: CompliancePackageRecord; projectId: string }) {
+  const verify = useMutation({ mutationFn: () => verifyCompliancePackage(projectId, record.id) });
+  const download = useMutation({
+    mutationFn: async () => {
+      const url = URL.createObjectURL(await downloadCompliancePackage(projectId, record.id));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `compliance-package-${record.id}.zip`;
+      try { link.click(); } finally { URL.revokeObjectURL(url); }
+    },
+  });
+  const files = Array.isArray(record.manifest?.files) ? record.manifest.files : [];
+  return <article className="ndx-export-item">
+    <div className="ndx-between">
+      <div className="ndx-export-name">
+        <FileArchive size={20}/>
+        <div>
+          <strong>Export {record.version}</strong>
+          <small>{new Date(record.createdAt).toLocaleString()} · {displayLabel(record.status)}</small>
+        </div>
+      </div>
+      <div className="ndx-actions">
+        <Button size="sm" variant="outline" disabled={verify.isPending} onClick={() => verify.mutate()}>
+          <ShieldCheck size={16}/>{verify.isPending ? 'Checking…' : 'Check file'}
+        </Button>
+        <Button size="sm" variant="outline" disabled={!record.archiveHash || download.isPending}
+          aria-label={`Download export ${record.version}${record.archiveHash ? '' : ' unavailable'}`}
+          onClick={() => download.mutate()}>
+          <Download size={15}/>{record.archiveHash ? 'Download' : 'Download unavailable'}
+        </Button>
+      </div>
+    </div>
+    {verify.data && <p role="status" className={verify.data.valid ? 'ndx-save-label' : 'ndx-notice ndx-warning'}>
+      {verify.data.valid ? 'File check passed' : verify.data.errors.join(' · ') || 'File check failed'}
+    </p>}
+    {verify.isError && <p role="alert" className="ndx-notice">Could not verify this export. Try again.</p>}
+    {download.isError && <p role="alert" className="ndx-notice">Could not download this export. Try again.</p>}
+    {record.manifest?.completeness?.gaps?.map(gap => <p key={gap}>{gap}</p>)}
+    {files.length > 0 && <details>
+      <summary>Included files ({files.length})</summary>
+      <ul className="ndx-export-files">{files.map((file, index) => <li key={index}>{file.path}</li>)}</ul>
+    </details>}
+  </article>;
+}
+
+const passedChecks = [
+  'Classification reviewed', 'Assessment finalized', 'Requirements and evidence approved',
+  'Findings resolved', 'Signed project approval', 'Current documents approved',
+];
 
 export default function CompliancePackagePage() {
   const { projectId = '' } = useParams<{ projectId: string }>();
   const { token, initializing, activeCompanyId, user } = useAuth();
-  const [downloading, setDownloading] = useState(false);
-  const [packageGaps, setPackageGaps] = useState<string[]>([]);
-  const [verification, setVerification] = useState<
-    Record<string, { valid: boolean; errors: string[] }>
-  >({});
-  const [now] = useState(() => Date.now());
-  const queryClient = useQueryClient();
-  const packagesQuery = useQuery({
-    queryKey: ['compliance-packages', projectId, activeCompanyId],
-    enabled: Boolean(token && projectId && activeCompanyId),
-    queryFn: () => listCompliancePackages(projectId),
-  });
-  const summary = useQuery({
-    queryKey: ['project-workflow-summary', projectId, activeCompanyId],
-    enabled: Boolean(token && projectId && activeCompanyId),
-    queryFn: () => getProjectWorkflowSummary(projectId),
-    staleTime: 0,
-  });
-  const createPackageMutation = useMutation({
-    mutationFn: () => createCompliancePackage(projectId),
-    onMutate: () => setPackageGaps([]),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({
-        queryKey: ['compliance-packages', projectId, activeCompanyId],
-      });
-      void queryClient.invalidateQueries({
-        queryKey: ['project-workflow-summary', projectId, activeCompanyId],
-      });
-      toast.success('Package created and saved in the history below');
-    },
-    onError: (error) => {
-      const failure = getPackageReadinessFailure(error);
-      setPackageGaps(failure.gaps);
-      toast.error(failure.message);
-    },
-  });
-  const projectQuery = useQuery<ProjectDetail>({
-    queryKey: ['project', projectId, activeCompanyId],
-    enabled: Boolean(token && projectId && activeCompanyId),
+  const client = useQueryClient();
+  const [gaps, setGaps] = useState<string[]>([]);
+  const enabled = Boolean(token && projectId && activeCompanyId);
+  const base = `/projects/${projectId}`;
+  const project = useQuery({
+    queryKey: ['project', projectId, activeCompanyId], enabled,
     queryFn: () => getProject(projectId),
   });
-  const documentsQuery = useQuery<DocumentItem[]>({
-    queryKey: ['documents', projectId, activeCompanyId],
-    enabled: Boolean(token && projectId && activeCompanyId),
-    queryFn: () => getProjectDocuments(projectId),
+  const packages = useQuery({
+    queryKey: ['compliance-packages', projectId, activeCompanyId], enabled,
+    queryFn: () => listCompliancePackages(projectId),
   });
-  const approveDocumentMutation = useMutation({
-    mutationFn: (documentId: string) => approveDocument(documentId),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({
-        queryKey: ['documents', projectId, activeCompanyId],
-      });
-      toast.success('Document approved by a human reviewer');
+  const readiness = useQuery({
+    queryKey: ['package-readiness', projectId, activeCompanyId], enabled,
+    queryFn: () => getPackageReadiness(projectId),
+  });
+  const create = useMutation({
+    mutationFn: () => createCompliancePackage(projectId),
+    onMutate: () => setGaps([]),
+    onSuccess: async () => {
+      await Promise.all([
+        ...['compliance-packages', 'project-workflow-summary'].map(name =>
+          client.invalidateQueries({ queryKey: [name, projectId, activeCompanyId] })),
+        client.invalidateQueries({ queryKey: ['projects', activeCompanyId] }),
+      ]);
     },
-    onError: () => toast.error('Unable to approve document'),
+    onError: error => setGaps(getPackageReadinessFailure(error).gaps),
   });
-
-  const documentReviewMutation = useMutation({
-    mutationFn: ({
-      documentId,
-      action,
-    }: {
-      documentId: string;
-      action: 'submit' | 'reject';
-    }) =>
-      action === 'submit'
-        ? submitDocumentReview(documentId)
-        : rejectDocument(documentId),
-    onSuccess: (document) => {
-      void queryClient.invalidateQueries({
-        queryKey: ['documents', projectId, activeCompanyId],
-      });
-      toast.success(
-        document.approvalState === 'REJECTED'
-          ? 'Document rejected'
-          : 'Document submitted for review',
-      );
-    },
-    onError: () => toast.error('Unable to update document review'),
-  });
-
-  const canCreate =
-    ['OWNER', 'REVIEWER', 'APPROVER'].includes(
-      projectQuery.data?.viewerRole ?? '',
-    ) ||
-    user?.companies?.some(
-      (membership) =>
-        membership.companyId === activeCompanyId && membership.role === 'ADMIN',
-    );
-  const canApproveDocuments =
-    ['REVIEWER', 'APPROVER'].includes(projectQuery.data?.viewerRole ?? '') ||
-    user?.companies?.some(
-      (membership) =>
-        membership.companyId === activeCompanyId && membership.role === 'ADMIN',
-    );
-
   if (!initializing && !token) return <Navigate to="/login" replace />;
+  const canCreate = ['OWNER', 'REVIEWER', 'APPROVER'].includes(project.data?.viewerRole ?? '') ||
+    user?.companies?.some(membership => membership.companyId === activeCompanyId && membership.role === 'ADMIN');
+  const results = gaps.length ? gaps : readiness.data?.gaps ?? [];
+  const ready = Boolean(readiness.data?.ready && !results.length && !readiness.isFetching);
+  const titles = new Map((readiness.data?.requirements ?? []).map(item => [item.id, item.title]));
+  const files = project.data ? projectFiles(project.data) : [];
+  const exports = (packages.data ?? []).slice().sort((a,b) => b.version - a.version);
 
-  const verifyPackage = async (packageId: string) => {
-    try {
-      const result = await verifyCompliancePackage(projectId, packageId);
-      setVerification((current) => ({ ...current, [packageId]: result }));
-      toast[result.valid ? 'success' : 'error'](
-        result.valid
-          ? 'Package integrity verified'
-          : 'Package integrity check failed',
-      );
-    } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : 'Unable to verify package',
-      );
-    }
-  };
-
-  const downloadPackage = async (packageId: string) => {
-    if (!token) return;
-    setDownloading(true);
-    try {
-      const url = URL.createObjectURL(
-        await downloadCompliancePackage(projectId, packageId),
-      );
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `compliance-package-${packageId}.zip`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      URL.revokeObjectURL(url);
-      toast.success('Package download started');
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Download failed');
-    } finally {
-      setDownloading(false);
-    }
-  };
-
-  return (
-    <AppShell title="Audit export" projectId={projectId}>
-      <div className="hz-console-content space-y-6">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <Link
-              to={`/projects/${projectId}`}
-              className="text-sm text-slate-500 hover:text-sky-600"
-            >
-              ← Back to project
-            </Link>
-            <h1 className="mt-3 text-2xl font-semibold text-slate-900">
-              {projectQuery.data?.name ?? 'Audit export'}
-            </h1>
-            <HelpTooltip className="mt-2" label="About audit export">
-              Download approved files and recorded decisions for this AI system.
-            </HelpTooltip>
+  return <AppShell projectId={projectId}>
+    <div className="ndx-stack">
+      <section className="ndx-surface ndx-pad ndx-between ndx-package-heading">
+        <div>
+          <div className="ndx-between">
+            <h2>Audit package</h2>
+            {readiness.isFetching ? <small role="status">Checking…</small> : readiness.isError ? <Status tone="danger">Checks unavailable</Status>
+              : ready ? <Status tone="success">Ready to export</Status> :
+                <Status tone="warning">{results.length} {results.length === 1 ? 'blocker' : 'blockers'}</Status>}
           </div>
-          <button
-            type="button"
-            onClick={() => createPackageMutation.mutate()}
-            disabled={!canCreate || createPackageMutation.isPending}
-            className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 disabled:opacity-50"
-          >
-            {createPackageMutation.isPending
-              ? 'Preparing export…'
-              : 'Create export'}
-          </button>
+          <p>{ready ? 'Export the recorded decisions, documents and linked evidence.' : 'Complete the export checks to create a verified package.'}</p>
         </div>
-        <section className="rounded-xl border border-sky-200 bg-sky-50 p-4 text-sm text-sky-900">
-          <p className="font-semibold">A person must check the work first</p>
-          <p className="mt-1 text-sky-800">
-            AI suggestions and draft documents are not enough on their own.
-            Someone must record the required decisions for the classification,
-            evidence, requirements, documents, and this project before an export
-            can be created.
-          </p>
-        </section>
-        {packageGaps.length ? (
-          <section
-            aria-labelledby="package-readiness-heading"
-            className="rounded-xl border border-amber-300 bg-amber-50 p-5 text-sm text-amber-950"
-          >
-            <h2 id="package-readiness-heading" className="font-semibold">
-              This export is not ready yet
-            </h2>
-            <p className="mt-1 text-amber-900">
-              Complete these decisions, then try again.
-            </p>
-            <ul className="mt-4 space-y-3">
-              {packageGaps.map((gap, index) => {
-                const action = getPackageGapAction(projectId, gap);
-                return (
-                  <li
-                    key={`${gap}-${index}`}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-white px-4 py-3"
-                  >
-                    <span>{gap}</span>
-                    <Link
-                      to={action.to}
-                      className="font-semibold text-amber-900 underline underline-offset-2"
-                    >
-                      {action.label}
-                    </Link>
-                  </li>
-                );
-              })}
-            </ul>
+        {canCreate && <Button disabled={!ready || create.isPending} onClick={() => create.mutate()}>
+          <FileArchive size={17}/>{create.isPending ? 'Preparing export…' : 'Create export'}
+        </Button>}
+      </section>
+      {create.isError && !gaps.length && <p role="alert" className="ndx-notice">{getPackageReadinessFailure(create.error).message}</p>}
+      {create.isSuccess && <p className="ndx-notice" role="status">Export {create.data.version} is available in Saved exports.</p>}
+      <div className="ndx-split ndx-report">
+        <div className="ndx-stack">
+          {project.data ? <ProjectDocuments key={projectId + activeCompanyId} project={project.data}/> :
+            project.isError ? <p role="alert" className="ndx-notice">Could not load this system. <button className="ndx-link" onClick={() => void project.refetch()}>Retry</button></p>
+              : <p role="status">Loading documents…</p>}
+          <section className="ndx-surface">
+            <div className="ndx-section-heading"><h2>Saved exports</h2>
+              {exports.length > 0 && <small>{exports.length} saved</small>}
+            </div>
+            {packages.isError ? <p className="ndx-pad" role="alert">
+              Could not load saved exports. <button className="ndx-link" onClick={() => void packages.refetch()}>Retry</button>
+            </p> : packages.isPending ? <p className="ndx-pad" role="status">Loading saved exports…</p>
+              : !exports.length ? <p className="ndx-pad ndx-muted">No exports created yet.</p>
+              : exports.map(record => <SavedExport key={record.id} projectId={projectId} record={record}/>)}
           </section>
-        ) : null}
-        <section
-          id="package-documents"
-          className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm"
-        >
-          <div className="flex items-center justify-between gap-4">
-            <h2 className="text-lg font-semibold text-slate-900">Documents</h2>
-            {projectQuery.data?.viewerRole === 'OWNER' && (
-              <Link
-                to={`/projects/${projectId}/compliance-workspace?section=review_generate#documents`}
-                className="hz-button hz-button--outline"
-              >
-                Prepare technical documents
-              </Link>
-            )}
-            <span className="text-sm text-slate-500">
-              {documentsQuery.data?.length ?? 0} files
-            </span>
-          </div>
-          <div className="mt-4 divide-y divide-slate-100">
-            {(documentsQuery.data ?? []).map((document) => (
-              <div
-                key={document.id}
-                className="flex flex-wrap justify-between gap-3 py-4"
-              >
-                <div>
-                  <p className="font-medium text-slate-900">
-                    {DOCUMENT_LABELS[document.type] ?? document.type}
-                  </p>
-                  <p className="mt-1 text-xs text-slate-500">
-                    Version {document.version ?? 1} ·{' '}
-                    {document.approvalState ?? 'DRAFT'} ·{' '}
-                    {document.lifecycleStatus ?? 'CURRENT'}
-                  </p>
-                </div>
-                <div className="flex items-center gap-3">
-                  <span className="text-xs text-slate-400">
-                    {new Date(document.createdAt).toLocaleDateString()}
-                  </span>
-                  <Link
-                    to={`/documents?version=${document.id}`}
-                    className="text-sm text-slate-700 underline"
-                  >
-                    Inspect version
-                  </Link>
-                  {(document.lifecycleStatus ?? 'CURRENT') === 'CURRENT' &&
-                  (document.approvalState ?? 'DRAFT') === 'DRAFT' &&
-                  projectQuery.data?.viewerRole === 'OWNER' ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        documentReviewMutation.mutate({
-                          documentId: document.id,
-                          action: 'submit',
-                        })
-                      }
-                      disabled={documentReviewMutation.isPending}
-                      className="hz-button hz-button--outline"
-                    >
-                      Submit for review
-                    </button>
-                  ) : null}
-                  {(document.lifecycleStatus ?? 'CURRENT') === 'CURRENT' &&
-                  document.approvalState === 'IN_REVIEW' &&
-                  canApproveDocuments ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        documentReviewMutation.mutate({
-                          documentId: document.id,
-                          action: 'reject',
-                        })
-                      }
-                      disabled={documentReviewMutation.isPending}
-                      className="hz-button hz-button--outline"
-                    >
-                      Reject document
-                    </button>
-                  ) : null}
-                  {(document.lifecycleStatus ?? 'CURRENT') === 'CURRENT' &&
-                  (document.approvalState ?? 'DRAFT') !== 'APPROVED' &&
-                  document.approvalState !== 'REJECTED' &&
-                  canApproveDocuments ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        approveDocumentMutation.mutate(document.id)
-                      }
-                      disabled={approveDocumentMutation.isPending}
-                      className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold disabled:opacity-50"
-                    >
-                      Approve document
-                    </button>
-                  ) : null}
-                </div>
-              </div>
-            ))}
-            {!documentsQuery.isLoading && !documentsQuery.data?.length ? (
-              <p className="py-6 text-sm text-slate-500">
-                No documents ready yet.
-              </p>
-            ) : null}
-          </div>
-        </section>
-        <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <div className="flex items-center justify-between gap-4">
-            <h2 className="text-lg font-semibold text-slate-900">
-              Saved exports
-            </h2>
-            <span className="text-sm text-slate-500">
-              {packagesQuery.data?.length ?? 0} saved exports
-            </span>
-          </div>
-          {packagesQuery.isError ? (
-            <button onClick={() => void packagesQuery.refetch()}>
-              Could not load saved exports. Try again
-            </button>
-          ) : null}
-          {summary.data?.packageStatus === 'HISTORICAL' && (
-            <p className="mt-3 text-sm text-amber-800">
-              Saved exports are historical snapshots. Review the current
-              workflow before creating an updated export.
-            </p>
-          )}
-          <div className="mt-4 divide-y divide-slate-100">
-            {(packagesQuery.data ?? []).map((pkg) => (
-              <div
-                key={pkg.id}
-                className="flex flex-wrap justify-between gap-3 py-3 text-sm"
-              >
-                <div>
-                  <p className="font-medium text-slate-900">
-                    Export {pkg.version}
-                  </p>
-                  <p className="text-xs text-slate-500">
-                    {pkg.status.replaceAll('_', ' ')}
-                  </p>
-                  {pkg.manifest?.completeness?.gaps.length ? (
-                    <ul className="mt-2 list-disc pl-4 text-xs text-slate-500">
-                      {pkg.manifest.completeness.gaps.map((gap) => (
-                        <li key={gap}>{gap}</li>
-                      ))}
-                    </ul>
-                  ) : null}
-                </div>
-                <span className="text-xs text-slate-400">
-                  {new Date(pkg.createdAt).toLocaleString()}
-                </span>
-                <button
-                  type="button"
-                  disabled={downloading || !pkg.archiveHash}
-                  onClick={() => void downloadPackage(pkg.id)}
-                  aria-label={
-                    pkg.archiveHash
-                      ? `Download export ${pkg.version}`
-                      : `Download export ${pkg.version} unavailable`
-                  }
-                  className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold disabled:opacity-50"
-                >
-                  {pkg.archiveHash ? 'Download' : 'Download unavailable'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void verifyPackage(pkg.id)}
-                  className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold"
-                >
-                  Check file
-                </button>
-                {verification[pkg.id] ? (
-                  <span
-                    className={`w-full text-xs ${verification[pkg.id].valid ? 'text-emerald-600' : 'text-rose-600'}`}
-                  >
-                    {verification[pkg.id].valid
-                      ? 'File check passed'
-                      : (verification[pkg.id].errors[0] ?? 'File check failed')}
-                  </span>
-                ) : null}
-              </div>
-            ))}
-            {!packagesQuery.data?.length ? (
-              <p className="py-4 text-sm text-slate-500">
-                No exports created yet.
-              </p>
-            ) : null}
-          </div>
-        </section>
-        <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <div className="flex items-center justify-between gap-4">
-            <h2 className="text-lg font-semibold text-slate-900">
-              Current requirement status
-            </h2>
-          </div>
-          <div className="mt-4 grid gap-3 sm:grid-cols-3">
-            <Summary
-              label="Applicable requirements"
-              value={
-                summary.data ? String(summary.data.applicableRequirements) : '—'
-              }
-            />
-            <Summary
-              label="Approved with verified evidence"
-              value={
-                summary.data ? String(summary.data.verifiedRequirements) : '—'
-              }
-            />
-            <Summary
-              label="Audit events"
-              value={String(projectQuery.data?.statusEvents?.length ?? 0)}
-            />
-          </div>
-        </section>
-        <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <div className="flex items-center justify-between gap-4">
-            <h2 className="text-lg font-semibold text-slate-900">Files</h2>
-            <span className="text-sm text-slate-500">
-              {(projectQuery.data?.sections ?? []).reduce(
-                (count, section) => count + (section.artifacts?.length ?? 0),
-                0,
-              )}{' '}
-              items
-            </span>
-          </div>
-          <div className="mt-4 divide-y divide-slate-100">
-            {(projectQuery.data?.sections ?? []).flatMap((section) =>
-              (section.artifacts ?? []).map((artifact) => (
-                <div
-                  key={artifact.id}
-                  className="flex flex-wrap justify-between gap-3 py-3 text-sm"
-                >
-                  <div>
-                    <p className="font-medium text-slate-900">
-                      {artifact.originalName}
-                    </p>
-                    <p className="text-xs text-slate-500">{section.name}</p>
-                  </div>
-                  <span
-                    className={`text-xs ${artifact.expiresAt && new Date(artifact.expiresAt).getTime() < now ? 'font-semibold text-rose-600' : 'text-slate-500'}`}
-                  >
-                    {artifact.expiresAt &&
-                    new Date(artifact.expiresAt).getTime() < now
-                      ? `Expired ${new Date(artifact.expiresAt).toLocaleDateString()}`
-                      : artifact.expiresAt
-                        ? `Expires ${new Date(artifact.expiresAt).toLocaleDateString()}`
-                        : 'No expiry date'}
-                  </span>
-                </div>
-              )),
-            )}
-          </div>
-        </section>
+        </div>
+        <div className="ndx-stack">
+          <section className="ndx-surface">
+            <div className="ndx-section-heading">
+              <h2>Export checks</h2>
+              <button className="ndx-link" onClick={() => { setGaps([]); void readiness.refetch(); }} disabled={readiness.isFetching}>Recheck</button>
+            </div>
+            {readiness.isError ? <p className="ndx-pad" role="alert">Could not check the package. Recheck to try again.</p>
+              : readiness.isPending ? <p className="ndx-pad" role="status">Checking the current project…</p>
+              : results.length ? <>
+                {gaps.length > 0 && <h3 className="ndx-pad">This export is not ready yet</h3>}
+                <ul className="ndx-package-gaps">
+                  {results.map((gap, index) => {
+                    const action = getPackageGapAction(projectId, gap);
+                    const id = /^Obligation ([\w-]+) /.exec(gap)?.[1];
+                    const title = id && titles.get(id);
+                    return <li key={gap + index}>
+                      {title && <strong>{title}</strong>}
+                      <p>{title ? gap.replace(`Obligation ${id}`, 'This requirement') : gap}</p>
+                      <WorkspaceLink to={action.to} className="ndx-row-action">{action.label}<ArrowRight size={14}/></WorkspaceLink>
+                    </li>;
+                  })}
+                </ul>
+              </> : <ul className="ndx-pad ndx-passed-checks">{passedChecks.map(item =>
+                <li key={item}><CheckCircle2 size={17}/>{item}</li>)}</ul>}
+            <div className="ndx-list-footer">
+              <WorkspaceLink to={base + '/traceability'} className="ndx-row-action">View traceability <ArrowRight size={15}/></WorkspaceLink>
+            </div>
+          </section>
+          {files.length > 0 && <details className="ndx-surface ndx-pad ndx-report-files">
+            <summary>Project evidence ({files.length})</summary>
+            {files.map(file => <WorkspaceLink key={file.id} className="ndx-related" to={base + '/evidence#evidence-' + file.id}>
+              <span>{file.originalName}<small>{displayLabel(file.status)}{file.expiresAt && ' · Expires ' + new Date(file.expiresAt).toLocaleDateString()}</small></span>
+              <ArrowRight size={15}/>
+            </WorkspaceLink>)}
+          </details>}
+        </div>
       </div>
-    </AppShell>
-  );
-}
-
-function Summary({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-xl border border-slate-100 bg-slate-50 p-4">
-      <p className="text-xs uppercase tracking-wide text-slate-400">{label}</p>
-      <p className="mt-1 text-2xl font-semibold text-slate-900">{value}</p>
     </div>
-  );
+  </AppShell>;
 }
