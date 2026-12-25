@@ -1,18 +1,21 @@
 import { useLocation, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronRight, Download, FileText, Plus, RotateCw } from 'lucide-react';
-import type { DocumentItem, ProjectDetail } from '@complianx/contracts/ai-systems';
+import type { DocumentFileFormat, DocumentItem, ProjectDetail } from '@complianx/contracts/ai-systems';
 import { WorkspaceLink } from '@/app/layout/WorkspaceLink';
 import { useAuth } from '@/app/providers/AuthContext';
 import { Button } from '@/shared/components/ui/button';
 import { Dialog } from '@/shared/components/ui/dialog';
 import { EmptyState, Status } from '@/shared/components/ui/workspace';
 import { displayLabel } from '@/shared/utilities/display';
-import { approveDocument, downloadProjectDocuments, getGenerationReadiness, getProjectDocuments } from '../api';
+import { downloadDocument, downloadProjectDocuments, getGenerationReadiness, getProjectDocuments } from '../api';
 import { DOCUMENT_GENERATION_OPTIONS, DOCUMENT_LABELS } from '../constants/documents';
 import { useProjectDocuments } from '../hooks/useProjectDocuments';
 import { useRefreshCompliance } from '../lib/compliance';
-import { PreviewContent, FileActions } from './FilePreview';
+import { PreviewContent } from './FilePreview';
+import { DocumentReviewPanel } from './DocumentReviewPanel';
+import { DocumentGenerationProgress } from './DocumentGenerationProgress';
+import { DocumentReadinessPanel } from './DocumentReadinessPanel';
 import { Discussion } from './Discussion';
 import '@/styles/report.css';
 import '@/styles/assessment.css';
@@ -25,40 +28,40 @@ function name(doc: DocumentItem) {
 function DocumentStatus({ doc }: { doc: DocumentItem }) {
   if (doc.lifecycleStatus === 'FAILED') return <Status tone="danger">Needs attention</Status>;
   if (doc.lifecycleStatus === 'SUPERSEDED') return <Status>Older version</Status>;
+  if (doc.lifecycleStatus === 'ARCHIVED') return <Status>Archived</Status>;
+  if (doc.approvalState === 'IN_REVIEW') return <Status tone="pending">In review</Status>;
+  if (doc.approvalState === 'REJECTED') return <Status tone="danger">Rejected</Status>;
   if (doc.approvalState === 'APPROVED') return <Status tone="success">Approved</Status>;
   return <Status tone="pending">Draft</Status>;
 }
 
-function DocumentDialog({ project, doc, close, generate }: {
-  project: ProjectDetail; doc: DocumentItem; close: () => void; generate: () => void;
+function DocumentDialog({ project, doc, versions, close, generate }: {
+  project: ProjectDetail; doc: DocumentItem; versions: DocumentItem[]; close: () => void; generate: () => void;
 }) {
   const { activeCompanyId, user } = useAuth();
-  const refresh = useRefreshCompliance(project.id);
-  const review = useMutation({
-    mutationFn: () => approveDocument(doc.id),
-    onSuccess: refresh,
-  });
+  const download = useMutation({ mutationFn: async (format: DocumentFileFormat) => {
+    const url = URL.createObjectURL(await downloadDocument(doc.id, format));
+    const link = document.createElement('a'); link.href = url;
+    link.download = `${doc.type}-v${doc.version ?? 1}.${format}`;
+    try { link.click(); } finally { URL.revokeObjectURL(url); }
+  }});
   const canApprove = ['REVIEWER', 'APPROVER'].includes(project.viewerRole ?? '') ||
     user?.companies?.some(membership => membership.companyId === activeCompanyId && membership.role === 'ADMIN');
-  const current = !doc.lifecycleStatus || doc.lifecycleStatus === 'CURRENT';
   const canGenerate = project.viewerRole === 'OWNER' && DOCUMENT_GENERATION_OPTIONS.some(option => option.type === doc.type);
-  return <Dialog title={name(doc)} onClose={close} className="ndx-dialog-wide" busy={review.isPending}>
+  return <Dialog title={name(doc)} onClose={close} className="ndx-dialog-wide">
     <div className="ndx-between">
       <small>Version {doc.version ?? 1} · {new Date(doc.createdAt).toLocaleString()}</small>
       <DocumentStatus doc={doc}/>
     </div>
     {doc.lifecycleStatus === 'FAILED' ? <p className="ndx-notice" role="alert">Generation failed. Check project details and generate another version.</p>
       : <PreviewContent file={doc} name={name(doc)}/>}
-    <div className="ndx-between">
-      {doc.lifecycleStatus !== 'FAILED' && <FileActions file={doc} name={name(doc)} showPreview={false}/>}
-      <div className="ndx-actions">
-        {canGenerate && <Button variant="outline" size="sm" onClick={generate}><RotateCw size={15}/>Regenerate</Button>}
-        {canApprove && current && doc.approvalState !== 'APPROVED' && <Button size="sm" disabled={review.isPending} onClick={() => review.mutate()}>
-          {review.isPending ? 'Approving…' : 'Approve document'}
-        </Button>}
-      </div>
+    <div className="ndx-actions">
+      {canGenerate && <Button variant="outline" size="sm" onClick={generate}><RotateCw size={15}/>Generate new version</Button>}
     </div>
-    {review.isError && <p role="alert" className="ndx-notice">Could not approve this version. Refresh and retry.</p>}
+    {doc.lifecycleStatus !== 'FAILED' && <DocumentReviewPanel document={doc} versions={versions}
+      projectId={project.id} companyId={activeCompanyId} isOwner={project.viewerRole === 'OWNER'}
+      canReview={Boolean(canApprove)} onDownload={format => download.mutate(format)}/>}
+    {download.isError && <p role="alert" className="ndx-notice">Could not download this version. Try again.</p>}
     {doc.provenanceStatus && <small>Provenance · {displayLabel(doc.provenanceStatus)}</small>}
     <details className="ndx-document-discussion"><summary>Discussion</summary>
       <Discussion project={project} target={{ linkedEntityType: 'DOCUMENT', linkedEntityId: doc.id }}/>
@@ -80,6 +83,9 @@ export function ProjectDocuments({ project, embedded = false }: { project: Proje
   });
   const files = (query.data ?? []).slice().sort((a,b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
   const doc = files.find(item => item.id === selected);
+  const refresh = useRefreshCompliance(project.id);
+  const runs = useProjectDocuments(project.id, token, owner, false, activeCompanyId ?? undefined, undefined, refresh);
+
   const current = files.filter(item => item.lifecycleStatus !== 'SUPERSEDED');
   const older = files.filter(item => item.lifecycleStatus === 'SUPERSEDED');
   const zip = useMutation({
@@ -133,18 +139,21 @@ export function ProjectDocuments({ project, embedded = false }: { project: Proje
         </details>}
         {selected && !doc && <p role="alert" className="ndx-notice">This document is unavailable. <button className="ndx-link" onClick={() => show()}>Dismiss</button></p>}
       </>}
+    {owner && <div className="ndx-pad"><DocumentGenerationProgress runs={runs.runsQuery.data ?? []}
+      isError={runs.runsQuery.isError} busy={runs.generationAction.isPending}
+      onRefresh={() => void runs.runsQuery.refetch()} onAction={(id, action) => runs.generationAction.mutate({id, action})}/></div>}
     {zip.isError && <p role="alert" className="ndx-notice">Could not download the documents. Try again.</p>}
     <div className="ndx-list-footer">
       {owner && !embedded ? <WorkspaceLink to={`/projects/${project.id}/compliance-workspace?section=review_generate#documents`} className="ndx-link">Prepare technical documents</WorkspaceLink>
         : embedded && <WorkspaceLink to={`/projects/${project.id}/compliance-package`} className="ndx-link">Audit package</WorkspaceLink>}
       <button className="ndx-link" disabled={query.isFetching} onClick={() => void query.refetch()}>Refresh</button>
     </div>
-    {generating && (!selected || doc) ? <GenerateDialog key={doc?.id ?? project.id} projectId={project.id} initialType={doc?.type} close={() => show()}/>
-      : doc && <DocumentDialog key={doc.id} project={project} doc={doc} close={() => show()} generate={() => show(doc.id, true)}/>}
+    {generating && (!selected || doc) ? <GenerateDialog key={doc?.id ?? project.id} projectId={project.id} initialType={doc?.type} documentId={doc?.id} close={() => show()}/>
+      : doc && <DocumentDialog key={doc.id} project={project} doc={doc} versions={files} close={() => show()} generate={() => show(doc.id, true)}/>}
   </section>;
 }
 
-function GenerateDialog({ projectId, initialType, close }: { projectId: string; initialType?: string; close: () => void }) {
+function GenerateDialog({ projectId, initialType, documentId, close }: { projectId: string; initialType?: string; documentId?: string; close: () => void }) {
   const { token, activeCompanyId } = useAuth();
   const client = useQueryClient();
   const readiness = useQuery({
@@ -154,19 +163,20 @@ function GenerateDialog({ projectId, initialType, close }: { projectId: string; 
   const refresh = useRefreshCompliance(projectId);
   const generation = useProjectDocuments(
     projectId, token, true, import.meta.env.VITE_MONETIZATION_ENABLED !== 'false',
-    readiness.data, () => {
+    activeCompanyId ?? undefined, readiness.data, () => {
       void refresh();
       void client.invalidateQueries({queryKey: ['billing', 'usage', activeCompanyId]});
     }, initialType,
   );
-  const { generateMutation, selectedDocumentTypes, docLimit, docsRemaining, toggleDocumentType, handleGenerateClick } = generation;
-  const blocked = readiness.data?.status === 'insufficient';
+  const { generateMutation, selectedDocumentTypes, docLimit, docsRemaining, toggleDocumentType, handleGenerateClick, handleRegenerate } = generation;
+  const selectedTypes = documentId && initialType ? [initialType] : selectedDocumentTypes;
+  const blocked = readiness.data?.documents?.length ? readiness.data.documents.some(item => selectedTypes.includes(item.documentType) && item.status === 'insufficient') : readiness.data?.status === 'insufficient';
   const limited = docLimit !== Number.MAX_SAFE_INTEGER;
   const pending = generateMutation.isPending;
   const started = generateMutation.isSuccess;
   return <Dialog title={initialType ? 'Regenerate document' : 'Generate documents'} onClose={close} busy={pending}>
     {started ? <>
-      <p role="status">Generation started. Refresh the document list to see the new versions.</p>
+      <p role="status">Generation started. Progress is saved and can be resumed from the document list.</p>
       <div className="ndx-actions"><Button onClick={close}>Back to documents</Button></div>
     </> : <>
       {readiness.isPending ? <p role="status">Checking project details…</p> : readiness.isError ? <p role="alert" className="ndx-notice">
@@ -179,20 +189,21 @@ function GenerateDialog({ projectId, initialType, close }: { projectId: string; 
           {readiness.data.status !== 'ready' && <WorkspaceLink className="ndx-link" to={`/projects/${projectId}/compliance-workspace?section=system_overview`}>Edit project details</WorkspaceLink>}
         </div>
       </div>}
-      <fieldset disabled={pending} className="ndx-choice-list">
+      {readiness.data?.documents?.length ? <DocumentReadinessPanel documents={readiness.data.documents.filter(item => selectedTypes.includes(item.documentType))}/> : null}
+      {!documentId && <fieldset disabled={pending} className="ndx-choice-list">
         <legend className="ndx-question-label">Choose documents</legend>
         {DOCUMENT_GENERATION_OPTIONS.map(option => <label key={option.type} className="ndx-choice">
           <input type="checkbox" checked={selectedDocumentTypes.includes(option.type)} onChange={() => toggleDocumentType(option.type)}/>
           <span><strong>{option.label}</strong><small>{option.description}</small></span>
         </label>)}
-      </fieldset>
+      </fieldset>}
       {limited && <small>{docsRemaining} of {docLimit} documents remaining this month</small>}
       {generateMutation.isError && <p role="alert" className="ndx-notice">Could not start generation. Check your project details and retry.</p>}
       <div className="ndx-actions">
         <Button type="button" variant="outline" onClick={close} disabled={pending}>Cancel</Button>
-        <Button disabled={pending || !readiness.data || blocked || !selectedDocumentTypes.length}
-          onClick={handleGenerateClick}>
-            {pending ? 'Starting…' : selectedDocumentTypes.length > 1 ? 'Generate documents' : 'Generate document'}
+        <Button disabled={pending || !readiness.data || blocked || !selectedTypes.length}
+          onClick={() => documentId && initialType ? handleRegenerate(documentId, initialType) : handleGenerateClick()}>
+            {pending ? 'Starting…' : documentId ? 'Generate new version' : selectedTypes.length > 1 ? 'Generate documents' : 'Generate document'}
         </Button>
       </div>
     </>}

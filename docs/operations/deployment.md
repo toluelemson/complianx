@@ -6,13 +6,21 @@ Configure the API and web services from the same repository and set production s
 
 ## Aiki report-generation worker
 
-Deploy `apps/worker/Dockerfile` as a third Coolify service on the same private network as the API. Do not publish its port. Give it a dedicated PostgreSQL database for Aiki workflow state, then run its migration before starting the service:
+The API can run without Aiki. Leave `AIKI_WORKER_URL` and `AIKI_SERVICE_TOKEN` unset to disable background document generation. If either is missing, requests to queue a document generation job return HTTP 503 and the worker callback rejects requests.
+
+To enable generation, deploy `apps/worker/Dockerfile` as a third Coolify service on the same private network as the API. Keep port 9850 private. Give the worker a dedicated PostgreSQL database for Aiki workflow state, then run its migration before starting the service:
 
 ```bash
 DATABASE_PROVIDER=pg DATABASE_URL="$AIKI_DATABASE_URL" pnpm --filter worker aiki:migrate
 ```
 
-Set the same cryptographically random `AIKI_SERVICE_TOKEN` in both services. The API also needs `AIKI_WORKER_URL=http://<private-worker-host>:9850`; the worker needs `API_INTERNAL_URL=http://<private-api-host>:3000` and `AIKI_DATABASE_URL`. The worker calls only the API's private `/api/internal/aiki/report-generation` endpoint, which rejects requests without that token.
+Generate a secret from 32 cryptographically random bytes and set the same `AIKI_SERVICE_TOKEN` in both services' runtime secret settings. Set `AIKI_WORKER_URL=http://<private-worker-host>:9850` on the API. Set `API_INTERNAL_URL=http://<private-api-host>:3000` and `AIKI_DATABASE_URL` on the worker. Both services use the token to authenticate private job and generation callbacks.
+
+Apply the application schema migrations before deploying the new API. Deploy the worker with both workflow versions registered and keep `AIKI_REPORT_GENERATION_VERSION=1.0.0` on the API for the first rollout. Use `/health` for the worker's private liveness check and run a generation through each enabled version to check PostgreSQL and the API callbacks. Keep the API's document storage on its persistent volume.
+
+Set `AIKI_REPORT_GENERATION_VERSION=2.0.0` on the API to route new operations to V2. Existing operations keep their pinned version, including manual retries. Set the API value back to `1.0.0` to route new operations to V1. Keep the V2 worker registration, callbacks, and schema during rollback so pending V2 work can finish.
+
+See [Aiki workflow V2](../aiki-document-generation-v2.md) for the worker settings, recovery behavior, and verification procedure.
 
 ## Production environment
 

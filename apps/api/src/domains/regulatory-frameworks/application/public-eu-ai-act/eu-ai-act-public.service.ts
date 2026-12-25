@@ -177,6 +177,7 @@ export class EuAiActPublicService {
     const previewHtml = renderDocumentHtml(
       'EU AI Act Compliance Report',
       markdown,
+      { preview: true },
     );
 
     return {

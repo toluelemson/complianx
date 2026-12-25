@@ -16,6 +16,12 @@ export function validateEnvironment(input: Environment): Environment {
   integer(environment, 'RATE_LIMIT_REQUESTS', 300, 1, 100_000);
   integer(environment, 'TRUST_PROXY_HOPS', production ? 1 : 0, 0, 10);
   boolean(environment, 'SWAGGER_ENABLED', !production);
+  const reportVersion =
+    stringValue(environment, 'AIKI_REPORT_GENERATION_VERSION') || '1.0.0';
+  if (reportVersion !== '1.0.0' && reportVersion !== '2.0.0') {
+    throw new Error('AIKI_REPORT_GENERATION_VERSION must be 1.0.0 or 2.0.0');
+  }
+  environment.AIKI_REPORT_GENERATION_VERSION = reportVersion;
 
   if (!production) {
     environment.FRONTEND_URL =
@@ -82,11 +88,11 @@ export function validateEnvironment(input: Environment): Environment {
   secureSecret(environment, 'SMTP_PASS');
   requiredOneOf(environment, ['SMTP_FROM', 'EMAIL_FROM']);
 
-  validUrl('AIKI_WORKER_URL', required(environment, 'AIKI_WORKER_URL'), [
-    'http:',
-    'https:',
-  ]);
-  secureSecret(environment, 'AIKI_SERVICE_TOKEN');
+  const aikiWorkerUrl = stringValue(environment, 'AIKI_WORKER_URL');
+  if (aikiWorkerUrl && stringValue(environment, 'AIKI_SERVICE_TOKEN')) {
+    validUrl('AIKI_WORKER_URL', aikiWorkerUrl, ['http:', 'https:']);
+    secureSecret(environment, 'AIKI_SERVICE_TOKEN');
+  }
 
   if (stringValue(environment, 'MONETIZATION_ENABLED') !== 'false') {
     secureSecret(environment, 'STRIPE_SECRET_KEY');

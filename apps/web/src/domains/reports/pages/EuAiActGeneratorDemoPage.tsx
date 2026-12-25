@@ -752,6 +752,8 @@ export default function EuAiActGeneratorDemoPage() {
                     <iframe
                       title="EU AI Act report preview"
                       srcDoc={result.previewHtml}
+                      sandbox=""
+                      referrerPolicy="no-referrer"
                       className="h-[2400px] w-full bg-white"
                     />
                   </div>

@@ -1,3 +1,4 @@
+import { supportedDocumentFormats } from '../../../evidence/application/documents/document-archive';
 import {
   ForbiddenException,
   Injectable,
@@ -76,6 +77,7 @@ const projectListInclude = Prisma.validator<Prisma.ProjectInclude>()({
     select: {
       id: true,
       type: true,
+      files: { select: { format: true } },
       createdAt: true,
       version: true,
       frameworkKey: true,
@@ -446,12 +448,13 @@ export class ProjectsService {
     userId: string,
     companyId?: string,
     opts?: ProjectAccessOptions,
+    client: Prisma.TransactionClient = this.prisma,
   ): Promise<{
     project: Project;
     accessRole: ProjectAccessRole;
     membershipRole?: string | null;
   }> {
-    const project = await this.prisma.project.findUnique({
+    const project = await client.project.findUnique({
       where: { id: projectId },
     });
     if (!project) {
@@ -461,7 +464,7 @@ export class ProjectsService {
       throw new ForbiddenException('Access denied');
     }
     const membership = project.companyId
-      ? await this.prisma.userCompany.findUnique({
+      ? await client.userCompany.findUnique({
           where: { userId_companyId: { userId, companyId: project.companyId } },
         })
       : null;
@@ -593,6 +596,7 @@ export class ProjectsService {
       documents: project.documents.map((document) => ({
         id: document.id,
         type: document.type,
+        formats: supportedDocumentFormats(document.files),
         createdAt: document.createdAt.toISOString(),
         version: document.version,
         frameworkKey: document.frameworkKey,
@@ -710,12 +714,19 @@ export class ProjectsService {
     projectId: string,
     userId: string,
     companyId?: string,
+    client?: Prisma.TransactionClient,
   ): Promise<Project> {
-    const { project } = await this.resolveAccess(projectId, userId, companyId, {
-      allowOwner: true,
-      allowReviewer: false,
-      allowApprover: false,
-    });
+    const { project } = await this.resolveAccess(
+      projectId,
+      userId,
+      companyId,
+      {
+        allowOwner: true,
+        allowReviewer: false,
+        allowApprover: false,
+      },
+      client,
+    );
     return project;
   }
 

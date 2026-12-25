@@ -7,7 +7,7 @@ import type { useEvidenceUpload } from '../hooks/useEvidenceUpload';
 export function EvidenceFields({ entry, disabled }: { entry: ReturnType<typeof useEvidenceUpload>; disabled: boolean }) {
   return <fieldset className="ndx-evidence-fields" disabled={disabled}>
     <label className="ndx-field">Evidence file
-      <Input type="file" aria-required="true" accept=".pdf,.doc,.docx,.txt,.csv,.json" onChange={event => entry.setFile(event.target.files?.[0])}/>
+      <Input type="file" aria-required="true" accept=".pdf,.doc,.docx,.txt,.md,.markdown,.csv,.json" onChange={event => entry.setFile(event.target.files?.[0])}/>
     </label>
     <small>PDF, DOC, DOCX, TXT, CSV or JSON up to 25 MB</small>
     {entry.error && <p role="alert" className="ndx-notice">{entry.error}</p>}

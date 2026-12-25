@@ -96,7 +96,7 @@ export function ReviewApprovalPanel({
   const assignmentLocked = disableAssignmentFields || !canSendForReview || reviewInProgress || submitted || closed;
   const blocked = sendForReviewDisabled ?? (!canSendForReview || !reviewerId || incomplete > 0);
   const selected = trackableSteps.find(step => step.stepId === sectionId);
-  const section = sections.find(item => item.name === sectionId);
+  const section = sections.find(item => item.id === sectionId || item.name === sectionId);
   const ownerCanSubmit = canSendForReview && !submitted && !reviewInProgress && !closed;
   const reviewersById = new Map(reviewers.map(person => [person.id, person.email]));
   const status = projectStatusDisplay ?? displayLabel(projectStatusLabel);
@@ -190,12 +190,12 @@ export function ReviewApprovalPanel({
     {selected && <Dialog title={selected.title} className="ndx-dialog-wide" busy={sectionActionPending} onClose={closeSection}>
       <div className="ndx-between">
         <Status tone={selected.status === 'APPROVED' ? 'success' : selected.missing ? 'warning' : 'pending'}>{displayLabel(selected.status)}</Status>
-        {projectId && <WorkspaceLink className="ndx-row-action" to={base + '/compliance-workspace?section=' + selected.stepId}>
+        {projectId && <WorkspaceLink className="ndx-row-action" to={base + '/compliance-workspace?section=' + encodeURIComponent(section?.name ?? selected.stepId)}>
           {canCompleteSections ? 'Edit section' : 'Open section'} <ArrowRight size={15}/>
         </WorkspaceLink>}
       </div>
       <dl className="ndx-review-fields">
-        {STEP_CONFIG.find(step => step.id === selected.stepId)?.fields.map(field => <div key={field.name}>
+        {STEP_CONFIG.find(step => step.id === (section?.name ?? selected.stepId))?.fields.map(field => <div key={field.name}>
           <dt>{field.label}</dt>
           <dd>{String(section?.content[field.name] ?? '').trim() || 'Missing'}</dd>
         </div>)}

@@ -3,7 +3,7 @@ import type { GenerationReadiness } from '@complianx/contracts/ai-systems';
 
 type SectionInput = {
   name: string;
-  content: Record<string, unknown>;
+  content: unknown;
   artifacts?: Array<unknown>;
 };
 
@@ -146,7 +146,11 @@ export class ReadinessService {
 
     for (const requirement of REQUIREMENTS) {
       const section = sectionMap.get(requirement.section);
-      const value = section?.content?.[requirement.field];
+      const content = section?.content;
+      const value =
+        content && typeof content === 'object' && !Array.isArray(content)
+          ? (content as Record<string, unknown>)[requirement.field]
+          : undefined;
       if (this.hasFieldValue(value)) {
         score += requirement.weight;
       } else {

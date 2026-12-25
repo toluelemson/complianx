@@ -20,6 +20,19 @@ vi.mock('@/app/layout/AppShell', () => ({
   AppShell: ({ children }: { children: React.ReactNode }) => children,
 }));
 vi.mock('../api', () => ({
+  listDocumentGenerationRuns: vi.fn().mockResolvedValue([]),
+  manageDocumentGenerationRun: vi.fn(),
+  getBillingPlan: vi.fn().mockResolvedValue({ plan: 'PRO', limits: { docs: 10 } }),
+  getBillingUsage: vi.fn().mockResolvedValue({ docsGenerated: 0 }),
+  getDocumentTraceability: vi.fn().mockResolvedValue({ requirements: [], sections: [], evidence: [], decisions: [] }),
+  getGenerationReadiness: vi.fn(),
+  regenerateProjectDocument: vi.fn(),
+  generateProjectDocuments: vi.fn(),
+  downloadProjectDocuments: vi.fn(),
+  submitDocumentReview: vi.fn(),
+  rejectDocument: vi.fn(),
+  compareDocumentVersions: vi.fn(),
+  reviewDocumentClaim: vi.fn(),
   getProjectWorkflowSummary: vi
     .fn()
     .mockResolvedValue({
@@ -123,7 +136,7 @@ describe('Saved package download', () => {
       </QueryClientProvider>,
     );
     fireEvent.click(await screen.findByRole('button', { name: /EU AI Act Documentation Package/ }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Approve document' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve version' }));
     await waitFor(() =>
       expect(approveDocument).toHaveBeenCalledWith('draft-document'),
     );

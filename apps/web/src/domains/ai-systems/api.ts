@@ -9,6 +9,11 @@ import type {
   BillingUsage,
   BulkTemplateAction,
   DocumentItem,
+  DocumentClaimDecision,
+  DocumentFileFormat,
+  DocumentTraceability,
+  DocumentGenerationRun,
+  DocumentVersionComparison,
   FormValues,
   GenerationReadiness,
   ProjectDetail,
@@ -788,8 +793,8 @@ export type ObligationEvidenceLink = {
   document?: {
     id: string;
     type: string;
-    approvalState?: 'DRAFT' | 'APPROVED';
-    lifecycleStatus?: 'CURRENT' | 'SUPERSEDED' | 'FAILED';
+    approvalState?: 'DRAFT' | 'IN_REVIEW' | 'APPROVED' | 'REJECTED';
+    lifecycleStatus?: 'CURRENT' | 'SUPERSEDED' | 'ARCHIVED' | 'FAILED';
     createdAt: string;
   } | null;
 };
@@ -929,6 +934,79 @@ export async function generateProjectDocuments(
   const { data } = await api.post<{ runId: string; operationId: string }>(
     `/projects/${projectId}/generate`,
     payload,
+  );
+  return data;
+}
+
+export async function regenerateProjectDocument(
+  projectId: string,
+  documentId: string,
+  sectionId?: string,
+  replacementText?: string,
+) {
+  const { data } = await api.post<{ runId: string; operationId: string }>(
+    `/projects/${projectId}/generate/${documentId}/regenerate`,
+    { sectionId, replacementText },
+  );
+  return data;
+}
+
+export async function listDocumentGenerationRuns(projectId: string) {
+  const { data } = await api.get<DocumentGenerationRun[]>(
+    `/projects/${projectId}/generate/runs`,
+  );
+  return data;
+}
+
+export async function manageDocumentGenerationRun(
+  projectId: string,
+  generationId: string,
+  action: 'retry' | 'cancel',
+) {
+  await api.post(
+    `/projects/${projectId}/generate/runs/${generationId}/${action}`,
+  );
+}
+
+export async function compareDocumentVersions(
+  documentId: string,
+  baseId: string,
+) {
+  const { data } = await api.get<DocumentVersionComparison>(
+    `/documents/${documentId}/compare/${baseId}`,
+  );
+  return data;
+}
+
+export async function getDocumentTraceability(documentId: string) {
+  const { data } = await api.get<DocumentTraceability>(
+    `/documents/${documentId}/traceability`,
+  );
+  return data;
+}
+
+export async function reviewDocumentClaim(
+  documentId: string,
+  claimId: string,
+  decision: DocumentClaimDecision,
+  note: string,
+) {
+  await api.patch(
+    `/documents/${documentId}/claims/${encodeURIComponent(claimId)}/review`,
+    { decision, note },
+  );
+}
+
+export async function submitDocumentReview(documentId: string) {
+  const { data } = await api.patch<DocumentItem>(
+    `/documents/${documentId}/submit-review`,
+  );
+  return data;
+}
+
+export async function rejectDocument(documentId: string) {
+  const { data } = await api.patch<DocumentItem>(
+    `/documents/${documentId}/reject`,
   );
   return data;
 }
@@ -1245,8 +1323,12 @@ export async function updateRemediationAction(
   return data;
 }
 
-export async function downloadDocument(documentId: string) {
+export async function downloadDocument(
+  documentId: string,
+  format: DocumentFileFormat = 'pdf',
+) {
   const { data } = await api.get(`/documents/${documentId}/download`, {
+    params: { format },
     responseType: 'blob',
   });
   return data as Blob;

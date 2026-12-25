@@ -47,7 +47,12 @@ vi.mock('../api', async () => {
     getProject: vi.fn(),
     getProjectSections: vi.fn(),
     getProjectDocuments: vi.fn(),
+    listDocumentGenerationRuns: vi.fn(),
+    manageDocumentGenerationRun: vi.fn(),
     getGenerationReadiness: vi.fn(),
+    regenerateProjectDocument: vi.fn(),
+    getDocumentTraceability: vi.fn().mockResolvedValue({requirements: [], sections: [], evidence: [], decisions: []}),
+    downloadDocument: vi.fn().mockResolvedValue(new Blob()),
     listTemplates: vi.fn(),
     listProjectReminders: vi.fn(),
     listProjectReviewers: vi.fn(),
@@ -129,6 +134,7 @@ beforeEach(() => {
     })) as never,
   );
   mockedApi.getProjectDocuments.mockResolvedValue([]);
+  mockedApi.listDocumentGenerationRuns.mockResolvedValue([]);
   mockedApi.getGenerationReadiness.mockResolvedValue({
     status: 'ready',
     score: 100,
@@ -161,6 +167,134 @@ beforeEach(() => {
     return section as never;
   });
   mockedApi.runProjectWorkflowAction.mockResolvedValue({} as never);
+});
+
+describe('document generation', () => {
+  it('renders saved generation progress on first load and resumes the saved run', async () => {
+    mockedApi.listDocumentGenerationRuns.mockResolvedValue([
+      {
+        id: 'incomplete-qa-run',
+        runId: 'worker-qa-run',
+        workflowVersion: '2.0.0',
+        operationId: 'test-op',
+        documentTypes: ['model_card'],
+        sectionId: null,
+        state: 'FAILED',
+        phase: 'GENERATING',
+        attempt: 1,
+        sections: [
+          { documentType: 'model_card', sectionId: 'scope', state: 'FAILED' },
+        ],
+        completedSections: 2,
+        totalSections: 5,
+        failedSections: 1,
+        pendingSections: 2,
+        runningSections: 0,
+        progress: 40,
+        completedDocuments: 0,
+        failureCode: 'INVALID_DOCUMENT_OUTPUT',
+        usage: {
+          modelCalls: 2,
+          inputTokens: 20,
+          outputTokens: 10,
+          estimatedCostUsd: null,
+        },
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+    ]);
+    mockedApi.manageDocumentGenerationRun.mockResolvedValue(undefined);
+    renderPage();
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Review & Generate' }),
+    );
+    expect(await screen.findByText(/2 of 5 sections · 1 failed/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Resume generation' }));
+    await waitFor(() =>
+      expect(mockedApi.manageDocumentGenerationRun).toHaveBeenCalledWith(
+        'project-1',
+        'incomplete-qa-run',
+        'retry',
+      ),
+    );
+    expect(mockedApi.regenerateProjectDocument).not.toHaveBeenCalled();
+  });
+
+  it('shows the server generation progress and current stage on a fresh project visit', async () => {
+    mockedApi.listDocumentGenerationRuns.mockResolvedValue([
+      {
+        id: 'still-rendering',
+        runId: 'worker-progress-1',
+        workflowVersion: '2.0.0',
+        operationId: 'model-render',
+        documentTypes: ['model_card'],
+        sectionId: null,
+        state: 'RUNNING',
+        phase: 'RENDERING',
+        attempt: 1,
+        sections: [],
+        completedSections: 5,
+        totalSections: 5,
+        failedSections: 0,
+        pendingSections: 0,
+        runningSections: 0,
+        completedDocuments: 0,
+        progress: 99,
+        failureCode: null,
+        usage: {
+          modelCalls: 3,
+          inputTokens: 100,
+          outputTokens: 20,
+          estimatedCostUsd: null,
+        },
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+    ]);
+    renderPage();
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Review & Generate' }),
+    );
+    const progress = await screen.findByRole('progressbar', {
+      name: 'Generation progress for Model Card',
+    });
+    expect(progress).toHaveAttribute('value', '99');
+    expect(
+      screen.getByText(/Rendering files · 5 of 5 sections · 0 saved versions/),
+    ).toBeVisible();
+  });
+
+  it('queues a new draft for the selected document version', async () => {
+    mockedApi.getProjectDocuments.mockResolvedValue([
+      {
+        id: 'saved-model-card',
+        type: 'model_card',
+        url: 'saved.pdf',
+        version: 3,
+        approvalState: 'APPROVED',
+        lifecycleStatus: 'CURRENT',
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+    ]);
+    mockedApi.regenerateProjectDocument.mockResolvedValue({
+      runId: 'qa-job',
+      operationId: 'qa-operation',
+    });
+    renderPage();
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Review & Generate' }),
+    );
+    fireEvent.click(await screen.findByRole('button', { name: /Model Card.*Version 3/i }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate new version' }));
+    const confirm = await screen.findByRole('button', { name: 'Generate new version' });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    fireEvent.click(confirm);
+    await waitFor(() =>
+      expect(mockedApi.regenerateProjectDocument).toHaveBeenCalledWith(
+        'project-1',
+        'saved-model-card',
+      ),
+    );
+    expect(screen.getByText(/Version 3 ·/)).toBeInTheDocument();
+  });
 });
 
 describe('ProjectPage integration', () => {
@@ -203,7 +337,14 @@ describe('ProjectPage integration', () => {
     fireEvent.change(purpose, { target: { value: 'Temporary browser value' } });
     resolveSections(
       [
-        ['system_overview', { purpose: 'Saved purpose', intendedUsers: 'Saved users', deploymentContext: 'Saved context' }],
+        [
+          'system_overview',
+          {
+            purpose: 'Saved purpose',
+            intendedUsers: 'Saved users',
+            deploymentContext: 'Saved context',
+          },
+        ],
       ].map(([name, content]) => ({
         id: `${name}-section`,
         name,
@@ -218,16 +359,35 @@ describe('ProjectPage integration', () => {
       expect(screen.getByLabelText('Purpose')).toHaveValue('Saved purpose'),
     );
     expect(screen.getByLabelText('Intended Users')).toHaveValue('Saved users');
-    expect(screen.getByLabelText('Deployment Context')).toHaveValue('Saved context');
+    expect(screen.getByLabelText('Deployment Context')).toHaveValue(
+      'Saved context',
+    );
   });
 
   it('does not overwrite a section with an empty save', async () => {
     mockedApi.getProjectSections.mockResolvedValueOnce(
       [
         ['system_overview', {}],
-        ['model_info', { modelType: 'Classifier', trainingData: 'Dataset', metrics: 'Accuracy' }],
-        ['data_governance', { dataSources: 'Sources', qualityChecks: 'Checks', privacy: 'Controls' }],
-        ['risk_assessment', { risks: 'Risks', likelihood: 'Low', impact: 'Low' }],
+        [
+          'model_info',
+          {
+            modelType: 'Classifier',
+            trainingData: 'Dataset',
+            metrics: 'Accuracy',
+          },
+        ],
+        [
+          'data_governance',
+          {
+            dataSources: 'Sources',
+            qualityChecks: 'Checks',
+            privacy: 'Controls',
+          },
+        ],
+        [
+          'risk_assessment',
+          { risks: 'Risks', likelihood: 'Low', impact: 'Low' },
+        ],
         ['human_oversight', { roles: 'Owner', escalations: 'Process' }],
         ['monitoring', { monitoringPlan: 'Plan', maintenance: 'Monthly' }],
       ].map(([name, content]) => ({
@@ -244,7 +404,9 @@ describe('ProjectPage integration', () => {
     await screen.findByLabelText('Purpose');
     fireEvent.click(screen.getByRole('button', { name: 'Save Section' }));
 
-    await waitFor(() => expect(mockedApi.saveProjectSection).not.toHaveBeenCalled());
+    await waitFor(() =>
+      expect(mockedApi.saveProjectSection).not.toHaveBeenCalled(),
+    );
   });
 
   it('opens and submits the template dialog', async () => {

@@ -20,9 +20,16 @@ export class LocalFileStorageService implements FileStorage {
     return existsSync(this.resolve(bucket, fileName));
   }
 
-  async write(bucket: string, fileName: string, content: Buffer) {
+  async write(
+    bucket: string,
+    fileName: string,
+    content: Buffer,
+    options?: { exclusive?: boolean },
+  ) {
     await this.ensure(bucket);
-    await fs.writeFile(this.resolve(bucket, fileName), content);
+    await fs.writeFile(this.resolve(bucket, fileName), content, {
+      flag: options?.exclusive ? 'wx' : 'w',
+    });
   }
 
   async remove(bucket: string, fileName: string) {

@@ -17,8 +17,6 @@ const productionEnvironment = () => ({
   SMTP_USER: 'mailer',
   SMTP_PASS: 'smtp-password-value',
   EMAIL_FROM: 'Neuraldocx <mail@example.com>',
-  AIKI_WORKER_URL: 'http://aiki-worker:9850',
-  AIKI_SERVICE_TOKEN: 'aiki-service-token-value',
   MONETIZATION_ENABLED: 'true',
   STRIPE_SECRET_KEY: 'sk_live_value',
   STRIPE_WEBHOOK_SECRET: 'whsec_value',
@@ -35,6 +33,7 @@ describe('production environment validation', () => {
       RATE_LIMIT_REQUESTS: 300,
       TRUST_PROXY_HOPS: 1,
       SWAGGER_ENABLED: false,
+      AIKI_REPORT_GENERATION_VERSION: '1.0.0',
       SMTP_PORT: 587,
     });
   });
@@ -48,13 +47,56 @@ describe('production environment validation', () => {
     ['FILE_SCANNER_PROVIDER', 'noop', 'requires FILE_SCANNER_PROVIDER=clamav'],
     ['LLM_API_KEY', '', 'required'],
     ['SMTP_PASS', '', 'required'],
-    ['AIKI_WORKER_URL', '', 'required'],
-    ['AIKI_SERVICE_TOKEN', '', 'required'],
     ['STRIPE_WEBHOOK_SECRET', '', 'required'],
   ])('rejects unsafe production %s configuration', (key, value, message) => {
     expect(() =>
       validateEnvironment({ ...productionEnvironment(), [key]: value }),
     ).toThrow(message);
+  });
+
+  const aikiSettings = {
+    AIKI_WORKER_URL: 'http://aiki-worker:9850',
+    AIKI_SERVICE_TOKEN: 'test-service-token',
+  };
+
+  it.each([
+    ['no settings', {}],
+    ['blank settings', { AIKI_WORKER_URL: ' ', AIKI_SERVICE_TOKEN: ' ' }],
+    ['only a worker URL', { AIKI_WORKER_URL: aikiSettings.AIKI_WORKER_URL }],
+    [
+      'only a service token',
+      { AIKI_SERVICE_TOKEN: aikiSettings.AIKI_SERVICE_TOKEN },
+    ],
+    ['both settings', aikiSettings],
+  ])('allows production startup with %s for Aiki', (_, settings) => {
+    expect(() =>
+      validateEnvironment({ ...productionEnvironment(), ...settings }),
+    ).not.toThrow();
+  });
+
+  it.each([
+    ['AIKI_WORKER_URL', 'invalid-url', 'must be a valid URL'],
+    ['AIKI_WORKER_URL', 'ftp://aiki-worker', 'must use http: or https:'],
+    ['AIKI_SERVICE_TOKEN', 'change-me', 'must not use a placeholder'],
+  ])('validates %s when the worker is configured', (key, value, message) => {
+    expect(() =>
+      validateEnvironment({
+        ...productionEnvironment(),
+        ...aikiSettings,
+        [key]: value,
+      }),
+    ).toThrow(message);
+  });
+
+  it('requires an explicit supported version to activate V2 routing', () => {
+    expect(
+      validateEnvironment({ AIKI_REPORT_GENERATION_VERSION: ' 2.0.0 ' }),
+    ).toMatchObject({
+      AIKI_REPORT_GENERATION_VERSION: '2.0.0',
+    });
+    expect(() =>
+      validateEnvironment({ AIKI_REPORT_GENERATION_VERSION: 'latest' }),
+    ).toThrow('AIKI_REPORT_GENERATION_VERSION must be 1.0.0 or 2.0.0');
   });
 
   it('allows Stripe settings to be absent when monetization is disabled', () => {

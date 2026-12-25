@@ -18,7 +18,7 @@ RUN pnpm --filter api build
 FROM node:22-alpine
 WORKDIR /workspace
 ENV NODE_ENV=production
-RUN apk add --no-cache chromium nss freetype harfbuzz ca-certificates ttf-freefont
+RUN apk add --no-cache chromium nss freetype harfbuzz ca-certificates ttf-freefont poppler-utils unzip
 ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium-browser
 COPY --from=builder /workspace ./
 EXPOSE 8080

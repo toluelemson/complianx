@@ -1,3 +1,4 @@
+import type { DocumentCover } from './document-publication';
 import { Inject, Injectable } from '@nestjs/common';
 import { REPORT_RENDERER, type ReportRenderer } from './report-renderer.port';
 import { mergeSections } from './merge-sections';
@@ -12,7 +13,11 @@ export class ReportCompositionService {
     return mergeSections(sections);
   }
 
-  renderHtml(title: string, markdown: string) {
-    return this.renderer.renderHtml(title, markdown);
+  renderHtml(
+    title: string,
+    markdown: string,
+    options?: { cover?: DocumentCover },
+  ) {
+    return this.renderer.renderHtml(title, markdown, options);
   }
 }
