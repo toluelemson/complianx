@@ -29,7 +29,10 @@ export class CompanyContextService {
     if (membership) {
       return { companyId: candidate, membership };
     }
-    if (user.companyId === candidate || user.defaultCompanyId === candidate) {
+    if (
+      !memberships.length &&
+      (user.companyId === candidate || user.defaultCompanyId === candidate)
+    ) {
       return {
         companyId: candidate,
         membership: { companyId: candidate, role: user.role },

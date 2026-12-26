@@ -219,6 +219,7 @@ export type PreliminaryClassification = {
     operator_roles?: string[];
     summary_sentence?: string;
     missing_information?: string[];
+    ambiguity_flags?: string[];
     legal_references?: string[];
     reasoning_trace?: Array<{ step: number; code: string; summary: string }>;
     human_review_required?: boolean;

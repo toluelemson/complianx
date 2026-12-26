@@ -31,6 +31,8 @@ textarea.ndx-control { min-height: 88px; }
   padding-block: 8px;
   box-shadow: none;
 }
+.hz-shell .hz-button--md { min-height: var(--cx-control); }
+.hz-shell .hz-button--sm { min-height: var(--cx-control-sm); }
 .hz-button--sm { padding: 5px 12px; font-size: .8125rem; }
 .hz-button--secondary { background: var(--cx-canvas); border: 1px solid var(--cx-border-strong); }
 .hz-button--ghost:hover, .hz-button--outline:hover { background: var(--cx-surface-subtle); color: var(--cx-text); border-color: var(--cx-text-muted); }
@@ -73,8 +75,9 @@ textarea.ndx-control { min-height: 88px; }
   place-items: center;
   border-radius: 50%;
   flex-shrink: 0;
-  height: 28px;
-  width: 28px;
+  height: max(28px, 1.75rem);
+  width: max(28px, 1.75rem);
+  white-space: nowrap;
   background: var(--ndx-avatar);
   color: var(--ndx-avatar-text);
   font: 620 .6875rem/1 var(--cx-font-body);
@@ -208,6 +211,7 @@ body:has(.ndx-dialog[open]) { overflow: hidden; }
   .ndx-toolbar select { flex: 1; }
 }
 @media (max-width: 700px) {
+  .hz-shell .hz-button--sm { min-height: 38px; }
   .ndx-form-grid { grid-template-columns: minmax(0,1fr); }
   .ndx-page-heading { gap: 8px; }
   .ndx-toolbar { gap: 8px; }

@@ -225,6 +225,7 @@ export default function ProjectPage() {
   >(null);
   const formValues = useWatch({ control }) as FormValues;
   const [manageModalOpen, setManageModalOpen] = useState(false);
+  const [removingFile, setRemovingFile] = useState<SectionArtifactItem>();
   const [selectedTemplates, setSelectedTemplates] = useState<Set<string>>(
     () => new Set(),
   );
@@ -1359,9 +1360,7 @@ export default function ProjectPage() {
                                       </button>
                                       <button
                                         type="button"
-                                        onClick={() =>
-                                          handleArtifactDelete(artifact.id)
-                                        }
+                                        onClick={() => setRemovingFile(artifact)}
                                         disabled={
                                           !isOwner ||
                                           artifactDeleteMutation.isPending ||
@@ -1877,19 +1876,58 @@ export default function ProjectPage() {
             </div>
           </form>
         </Dialog>}
-        <TemplateLibraryModal
-          open={manageModalOpen}
-          onClose={() => setManageModalOpen(false)}
-          templates={templatesQuery.data ?? []}
-          selectedTemplates={selectedTemplates}
-          toggleSelection={toggleTemplateSelection}
-          bulkAction={bulkAction}
-          setBulkAction={setBulkAction}
-          executeBulkAction={executeBulkAction}
-          updateTemplate={(payload) => updateTemplateMutation.mutate(payload)}
-          deleteTemplate={(id) => deleteTemplateMutation.mutate(id)}
-          userId={user?.id}
-        />
+        {removingFile && (
+          <Dialog
+            title="Remove evidence?"
+            onClose={() => setRemovingFile(undefined)}
+            busy={artifactDeleteMutation.isPending}
+          >
+            <p>
+              Remove {removingFile.originalName} from this project? Requirements
+              using this file may need new evidence.
+            </p>
+            <div className="ndx-actions">
+              <Button
+                variant="outline"
+                onClick={() => setRemovingFile(undefined)}
+              >
+                Cancel
+              </Button>
+              <Button
+                onClick={() => {
+                  handleArtifactDelete(removingFile.id);
+                  setRemovingFile(undefined);
+                }}
+              >
+                Remove evidence
+              </Button>
+            </div>
+          </Dialog>
+        )}
+        {manageModalOpen && (
+          <TemplateLibraryModal
+            open={manageModalOpen}
+            onClose={() => {
+              setManageModalOpen(false);
+              setSelectedTemplates(new Set());
+              setBulkAction('');
+            }}
+            pending={
+              updateTemplateMutation.isPending ||
+              deleteTemplateMutation.isPending ||
+              bulkTemplateMutation.isPending
+            }
+            templates={templatesQuery.data ?? []}
+            selectedTemplates={selectedTemplates}
+            toggleSelection={toggleTemplateSelection}
+            bulkAction={bulkAction}
+            setBulkAction={setBulkAction}
+            executeBulkAction={executeBulkAction}
+            updateTemplate={(payload) => updateTemplateMutation.mutate(payload)}
+            deleteTemplate={(id) => deleteTemplateMutation.mutate(id)}
+            userId={user?.id}
+          />
+        )}
       </div>
     </AppShell>
   );

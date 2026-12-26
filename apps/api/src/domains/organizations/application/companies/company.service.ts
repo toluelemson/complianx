@@ -97,80 +97,88 @@ export class CompanyService {
     if (memberId === userId) {
       throw new ForbiddenException('Admin cannot remove themselves');
     }
-    const member = await this.prisma.user.findUnique({
-      where: { id: memberId },
-    });
-    if (!member) {
-      throw new NotFoundException('Member not found');
-    }
-    await this.ensureMembership(memberId, companyId);
-    const targetMembership = await this.prisma.userCompany.findUnique({
-      where: { userId_companyId: { userId: memberId, companyId } },
-    });
-    if (targetMembership?.role === 'ADMIN') {
-      const adminCount = await this.prisma.userCompany.count({
-        where: { companyId, role: 'ADMIN' },
-      });
-      if (adminCount <= 1) {
-        throw new ForbiddenException(
-          'Cannot remove the last admin in the company',
-        );
-      }
-    }
-    await this.prisma.userCompany.delete({
-      where: { userId_companyId: { userId: memberId, companyId } },
-    });
-    return this.prisma.user.update({
-      where: { id: memberId },
-      data: { companyId: null, defaultCompanyId: null, role: 'USER' },
-    });
+
+    return this.removeMembership(memberId, companyId);
   }
 
   async leaveCompany(userId: string, companyId: string) {
-    const membership = await this.ensureMembership(userId, companyId);
-    if (membership.role === 'ADMIN') {
-      const adminCount = await this.prisma.userCompany.count({
-        where: { companyId, role: 'ADMIN' },
-      });
-      if (adminCount <= 1) {
-        throw new ForbiddenException(
-          'Assign another admin before leaving the company',
-        );
-      }
-    }
-    await this.prisma.user.update({
-      where: { id: userId },
-      data: { companyId: null, defaultCompanyId: null, role: 'USER' },
-    });
-    await this.prisma.userCompany.delete({
-      where: { userId_companyId: { userId, companyId } },
-    });
-    return { ok: true };
+    return this.removeMembership(userId, companyId);
+  }
+
+  private async removeMembership(userId: string, companyId: string) {
+    return this.prisma.$transaction(
+      async (tx) => {
+        const where = { userId_companyId: { userId, companyId } };
+        const target = await tx.userCompany.findUnique({
+          where,
+          include: {
+            user: { select: { companyId: true, defaultCompanyId: true } },
+          },
+        });
+        if (!target)
+          throw new NotFoundException('User is not assigned to this company');
+        if (target.role === 'ADMIN') {
+          const adminCount = await tx.userCompany.count({
+            where: { companyId, role: 'ADMIN' },
+          });
+          if (adminCount <= 1)
+            throw new ForbiddenException(
+              'Company must retain at least one admin',
+            );
+        }
+        await tx.userCompany.delete({ where });
+        const { companyId: home, defaultCompanyId: preferred } = target.user;
+        if (home === companyId || preferred === companyId) {
+          const remaining = await tx.userCompany.findMany({
+            where: { userId },
+            orderBy: { companyId: 'asc' },
+            select: { companyId: true, role: true },
+          });
+          const next =
+            remaining.find((m) => m.companyId === preferred) ??
+            remaining.find((m) => m.companyId === home) ??
+            remaining[0];
+          await tx.user.update({
+            where: { id: userId },
+            data: {
+              companyId: home === companyId ? (next?.companyId ?? null) : home,
+              defaultCompanyId: next?.companyId ?? null,
+              role: next?.role ?? 'USER',
+            },
+          });
+        }
+        return { ok: true };
+      },
+      { isolationLevel: 'Serializable' },
+    );
   }
 
   async createCompanyForUser(userId: string, name?: string) {
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
-    if (!user) {
-      throw new NotFoundException('User not found');
-    }
-    const company = await this.prisma.company.create({
-      data: {
-        name:
-          name?.trim() ||
-          `${user.email.split('@')[0] || 'Workspace'}'s workspace`,
-        billingEmail: user.email,
-      },
+    return this.prisma.$transaction(async (tx) => {
+      const user = await tx.user.findUnique({
+        where: { id: userId },
+        select: { email: true, companyId: true },
+      });
+      if (!user) throw new NotFoundException('User not found');
+      const company = await tx.company.create({
+        data: {
+          name:
+            name?.trim() ||
+            `${user.email.split('@')[0] || 'Workspace'}'s workspace`,
+          billingEmail: user.email,
+        },
+      });
+      await tx.userCompany.create({
+        data: { userId, companyId: company.id, role: 'ADMIN' },
+      });
+      await tx.user.update({
+        where: { id: userId },
+        data: {
+          defaultCompanyId: company.id,
+          companyId: user.companyId ?? company.id,
+        },
+      });
+      return { companyId: company.id, company };
     });
-    await this.prisma.userCompany.create({
-      data: { userId, companyId: company.id, role: 'ADMIN' },
-    });
-    await this.prisma.user.update({
-      where: { id: userId },
-      data: {
-        defaultCompanyId: company.id,
-        companyId: user.companyId ?? company.id,
-      },
-    });
-    return { companyId: company.id, company };
   }
 }

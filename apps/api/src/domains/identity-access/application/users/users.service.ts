@@ -53,31 +53,24 @@ export class UsersService {
     return this.prisma.user.findUnique({ where: { id } });
   }
 
-  listByCompany(companyId: string): Promise<User[]> {
-    return this.prisma.user.findMany({
-      where: { companies: { some: { companyId } } },
-      orderBy: { createdAt: 'asc' },
+  async listByCompany(companyId: string) {
+    const members = await this.prisma.userCompany.findMany({
+      where: { companyId },
+      orderBy: { user: { createdAt: 'asc' } },
+      select: {
+        role: true,
+        user: { select: { id: true, email: true, createdAt: true } },
+      },
     });
+    return members.map(({ user, role }) => ({ ...user, role }));
   }
 
-  async listAdminsByCompany(companyId: string): Promise<User[]> {
+  async listAdminsByCompany(companyId: string) {
     const memberships = await this.prisma.userCompany.findMany({
       where: { companyId, role: 'ADMIN' },
-      include: { user: true },
+      select: { user: { select: { id: true, email: true } } },
     });
     return memberships.map((membership) => membership.user);
-  }
-
-  private sanitize(
-    user: User & {
-      companies?: (UserCompany & { company?: { id: string; name: string } })[];
-    },
-  ) {
-    if (!user) {
-      return null;
-    }
-    const { passwordHash, ...rest } = user;
-    return rest;
   }
 
   async getProfile(userId: string) {
@@ -121,7 +114,7 @@ export class UsersService {
   }
 
   async updateProfile(userId: string, dto: UpdateUserProfileCommand) {
-    const user = await this.prisma.user.update({
+    await this.prisma.user.update({
       where: { id: userId },
       data: {
         firstName: dto.firstName ?? undefined,
@@ -132,41 +125,53 @@ export class UsersService {
         preferredLocale: dto.preferredLocale ?? undefined,
       },
     });
-    return this.sanitize(user);
+    return this.getProfile(userId);
   }
 
-  async updateRole(params: UpdateUserRoleCommand): Promise<User> {
-    const membership = await this.prisma.userCompany.findUnique({
-      where: {
-        userId_companyId: {
-          userId: params.targetUserId,
-          companyId: params.companyId,
-        },
+  async updateRole({ targetUserId, companyId, role }: UpdateUserRoleCommand) {
+    const where = { userId_companyId: { userId: targetUserId, companyId } };
+    return this.prisma.$transaction(
+      async (tx) => {
+        const membership = await tx.userCompany.findUnique({ where });
+        if (!membership)
+          throw new NotFoundException('User not part of this company');
+        if (membership.role === 'ADMIN' && role !== 'ADMIN') {
+          const adminCount = await tx.userCompany.count({
+            where: { companyId, role: 'ADMIN' },
+          });
+          if (adminCount <= 1)
+            throw new ForbiddenException(
+              'Company must retain at least one admin',
+            );
+        }
+        const updated = await tx.userCompany.update({
+          where,
+          data: { role },
+          select: {
+            user: {
+              select: {
+                id: true,
+                email: true,
+                createdAt: true,
+                companyId: true,
+                defaultCompanyId: true,
+              },
+            },
+          },
+        });
+        const {
+          id,
+          email,
+          createdAt,
+          defaultCompanyId,
+          companyId: homeCompany,
+        } = updated.user;
+        if ((defaultCompanyId ?? homeCompany) === companyId) {
+          await tx.user.update({ where: { id }, data: { role } });
+        }
+        return { id, email, createdAt, role };
       },
-    });
-    if (!membership) {
-      throw new NotFoundException('User not part of this company');
-    }
-    if (membership.role === 'ADMIN' && params.role !== 'ADMIN') {
-      const adminCount = await this.prisma.userCompany.count({
-        where: { companyId: params.companyId, role: 'ADMIN' },
-      });
-      if (adminCount <= 1) {
-        throw new ForbiddenException('Company must retain at least one admin');
-      }
-    }
-    await this.prisma.userCompany.update({
-      where: {
-        userId_companyId: {
-          userId: params.targetUserId,
-          companyId: params.companyId,
-        },
-      },
-      data: { role: params.role },
-    });
-    return this.prisma.user.update({
-      where: { id: params.targetUserId },
-      data: { role: params.role },
-    });
+      { isolationLevel: 'Serializable' },
+    );
   }
 }

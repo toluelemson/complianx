@@ -152,6 +152,7 @@ describe('Saved package download', () => {
             'Classification requires human review',
             'Project approval is outstanding',
             'Obligation obligation-1 is not approved',
+            'Obligation obligation-1 lacks valid supporting evidence',
             'Current documents require recorded human approval',
           ],
         },

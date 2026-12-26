@@ -17,5 +17,6 @@ export function authReturnPath(params: URLSearchParams) {
   const result = checkerResultId(params);
   if (invitation) return `/signup?invitation=${encodeURIComponent(invitation)}`;
   if (result) return checkerResultPath(result);
+  if (params.get('demo') === 'report') return '/demo/eu-ai-act-report';
   return '/dashboard';
 }

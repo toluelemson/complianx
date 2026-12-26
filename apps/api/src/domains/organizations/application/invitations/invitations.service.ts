@@ -35,12 +35,11 @@ export class InvitationsService {
     const membership = (user.companies ?? []).find(
       (entry) => entry.companyId === companyId,
     );
-    const membershipRole = membership?.role;
-    const isGlobalAdmin =
-      user.role === 'ADMIN' || user.role === 'COMPANY_ADMIN';
-    const isCompanyAdmin =
-      membershipRole === 'ADMIN' || membershipRole === 'COMPANY_ADMIN';
-    if (!isGlobalAdmin && !isCompanyAdmin) {
+    const legacy =
+      !user.companies?.length &&
+      (user.companyId === companyId || user.defaultCompanyId === companyId);
+    const membershipRole = membership?.role ?? (legacy ? user.role : undefined);
+    if (membershipRole !== 'ADMIN' && membershipRole !== 'COMPANY_ADMIN') {
       throw new ForbiddenException('Admin privileges required');
     }
   }

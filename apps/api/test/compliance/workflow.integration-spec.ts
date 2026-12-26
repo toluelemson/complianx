@@ -775,6 +775,47 @@ describe('PostgreSQL compliance workflows', () => {
     ).toBe(0);
   });
 
+  it('shows an assigned human review even when the owner has a separate blocker', async () => {
+    const f = await fixture();
+    await prisma.project.update({
+      where: { id: f.project.id },
+      data: { intendedUse: null },
+    });
+    await prisma.classificationResult.update({
+      where: { id: f.classification.id },
+      data: {
+        category: 'action_required',
+        reviewStatus: 'PENDING',
+        resultSnapshot: { high_risk: true },
+      },
+    });
+    const summary = await projects.getWorkflowSummary(
+      f.project.id,
+      f.owner.id,
+      f.company.id,
+    );
+    expect(summary).toMatchObject({
+      riskCategory: 'high_risk',
+      classificationReviewed: false,
+      nextAction: { stage: 'register' },
+      nextReviewAction: {
+        href: `/projects/${f.project.id}/classification`,
+        assignee: { id: f.reviewer.id },
+      },
+    });
+    await prisma.classificationResult.update({
+      where: { id: f.classification.id },
+      data: { category: 'out_of_scope', reviewStatus: 'OVERRIDDEN' },
+    });
+    expect(
+      await projects.getWorkflowSummary(f.project.id, f.owner.id, f.company.id),
+    ).toMatchObject({
+      riskCategory: null,
+      classificationCategory: 'out_of_scope',
+      classificationReviewed: true,
+    });
+  });
+
   it('uses expired evidence and link changes to reopen current work while preserving the export', async () => {
     const f = await fixture();
     const first = await reports.createPackage(

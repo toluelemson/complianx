@@ -269,7 +269,7 @@ export function useProjectDocuments(
         prev.includes(type)
           ? prev.filter((item) => item !== type)
           : DOCUMENT_GENERATION_OPTIONS.map((option) => option.type).filter(
-              (item) => new Set([...prev, type]).has(item),
+              (item) => item === type || prev.includes(item),
             ),
       ),
     resetDocumentSelections: () =>

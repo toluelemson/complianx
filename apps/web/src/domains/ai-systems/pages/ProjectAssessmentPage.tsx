@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Navigate, useParams } from 'react-router-dom';
 import { WorkspaceLink as Link } from '@/app/layout/WorkspaceLink';
 import { Button } from '@/shared/components/ui/button';
@@ -9,7 +9,8 @@ import { useAuth } from '@/app/providers/AuthContext';
 import { RequirementMetadata } from '../components/RequirementMetadata';
 import {
   createProjectAssessment,
-  getAssessmentWorkspace, getProject,
+  getAssessmentWorkspace,
+  getProject,
   updateAssessmentScoring,
   type AssessmentWorkspace,
 } from '../api';
@@ -52,6 +53,16 @@ function toRowDrafts(workspace: AssessmentWorkspace | null | undefined) {
 
 export default function ProjectAssessmentPage() {
   const { projectId = '' } = useParams<{ projectId: string }>();
+  const { activeCompanyId } = useAuth();
+  return (
+    <AssessmentScoring
+      key={activeCompanyId + ':' + projectId}
+      projectId={projectId}
+    />
+  );
+}
+
+function AssessmentScoring({ projectId }: { projectId: string }) {
   const { token, initializing, activeCompanyId, user } = useAuth();
   const client = useQueryClient();
   const workspace = useQuery({
@@ -64,18 +75,22 @@ export default function ProjectAssessmentPage() {
     enabled: Boolean(token && projectId && activeCompanyId),
     queryFn: () => getProject(projectId),
   });
-  const canEdit = Boolean(project.data && (['OWNER', 'REVIEWER', 'APPROVER'].includes(project.data.viewerRole ?? '') ||
-    user?.companies?.some(m => m.companyId === activeCompanyId && m.role === 'ADMIN')));
-  const [weightingChoice, setWeightingChoice] = useState('STANDARD');
-  const [targetBand, setTargetBand] = useState('READY');
-  const [rows, setRows] = useState<Record<string, RowDraft>>({});
-
-  useEffect(() => {
-    if (!workspace.data) return;
-    setWeightingChoice(workspace.data.weightingChoice);
-    setTargetBand(workspace.data.targetBand);
-    setRows(toRowDrafts(workspace.data));
-  }, [workspace.data]);
+  const canEdit = Boolean(
+    project.data &&
+      (['OWNER', 'REVIEWER', 'APPROVER'].includes(
+        project.data.viewerRole ?? '',
+      ) ||
+        user?.companies?.some(
+          (m) => m.companyId === activeCompanyId && m.role === 'ADMIN',
+        )),
+  );
+  const [weighting, setWeightingChoice] = useState<string>();
+  const [target, setTargetBand] = useState<string>();
+  const [edits, setRows] = useState<Record<string, RowDraft>>({});
+  const current = workspace.data;
+  const weightingChoice = weighting ?? current?.weightingChoice ?? 'STANDARD';
+  const targetBand = target ?? current?.targetBand ?? 'READY';
+  const rows = { ...(current ? toRowDrafts(current) : {}), ...edits };
 
   const create = useMutation({
     mutationFn: () => createProjectAssessment(projectId),
@@ -107,14 +122,20 @@ export default function ProjectAssessmentPage() {
         }),
       });
     },
-    onSuccess: () =>
-      void client.invalidateQueries({
+    onSuccess: async () => {
+      await client.invalidateQueries({
         queryKey: ['assessmentWorkspace', projectId, activeCompanyId],
-      }),
+      });
+      setWeightingChoice(undefined);
+      setTargetBand(undefined);
+      setRows({});
+    },
   });
-  const current = workspace.data;
   const statusLabel = displayLabel(current?.status);
-  const readOnly = !canEdit || current?.status === 'FINALIZED' || current?.status === 'ARCHIVED';
+  const readOnly =
+    !canEdit ||
+    current?.status === 'FINALIZED' ||
+    current?.status === 'ARCHIVED';
 
   if (!initializing && !token) return <Navigate to="/login" replace />;
   return (
@@ -123,8 +144,18 @@ export default function ProjectAssessmentPage() {
         <div className="ndx-between">
           <h2>Compliance scoring</h2>
           <div className="ndx-actions">
-            <Link to={`/projects/${projectId}/classification`} className="ndx-link">Classification</Link>
-            <Link to={`/projects/${projectId}/traceability`} className="ndx-link">Traceability</Link>
+            <Link
+              to={`/projects/${projectId}/classification`}
+              className="ndx-link"
+            >
+              Classification
+            </Link>
+            <Link
+              to={`/projects/${projectId}/traceability`}
+              className="ndx-link"
+            >
+              Traceability
+            </Link>
           </div>
         </div>
         {workspace.isLoading ? (
@@ -135,10 +166,16 @@ export default function ProjectAssessmentPage() {
             role="alert"
             className="rounded-lg bg-red-50 p-4 text-sm text-red-700"
           >
-            Unable to load the assessment. Please retry.
+            Unable to load the assessment.{' '}
+            <button
+              className="ndx-link"
+              onClick={() => void workspace.refetch()}
+            >
+              Retry
+            </button>
           </p>
         ) : null}
-        {!workspace.isLoading && !current ? (
+        {workspace.isSuccess && !current ? (
           <section className="ndx-surface ndx-pad">
             <h2 className="text-lg font-semibold text-slate-900">
               Start an assessment
@@ -262,16 +299,25 @@ export default function ProjectAssessmentPage() {
                 setRows((previous) => ({
                   ...previous,
                   [row.obligationId]: {
+                    ...draft,
                     ...previous[row.obligationId],
                     ...patch,
                     obligationId: row.obligationId,
                   },
                 }));
               return (
-                <details key={row.id} className="ndx-surface ndx-pad ndx-score-row" open={index === 0}>
+                <details
+                  key={row.id}
+                  className="ndx-surface ndx-pad ndx-score-row"
+                  open={index === 0}
+                >
                   <summary>
                     <span>{row.obligation.obligation.title}</span>
-                    <small>{draft?.score ? draft.score + ' / 100' : displayLabel(draft?.state ?? row.state)}</small>
+                    <small>
+                      {draft?.score
+                        ? draft.score + ' / 100'
+                        : displayLabel(draft?.state ?? row.state)}
+                    </small>
                   </summary>
                   <RequirementMetadata
                     requirement={{
@@ -359,7 +405,12 @@ export default function ProjectAssessmentPage() {
                       className="ndx-control"
                     />
                   </label>
-                  <Link className="ndx-link mt-4 inline-flex" to={`/projects/${projectId}/requirements#requirement-${row.obligationId}`}>Open requirement</Link>
+                  <Link
+                    className="ndx-link mt-4 inline-flex"
+                    to={`/projects/${projectId}/requirements#requirement-${row.obligationId}`}
+                  >
+                    Open requirement
+                  </Link>
                 </details>
               );
             })}
@@ -370,17 +421,16 @@ export default function ProjectAssessmentPage() {
                   if (!readOnly) save.mutate();
                 }}
                 disabled={
-                  save.isPending ||
-                  !current.requirementRows.length ||
-                  readOnly
+                  save.isPending || !current.requirementRows.length || readOnly
                 }
               >
                 {save.isPending ? 'Saving…' : 'Save scoring'}
               </Button>
-              {save.isSuccess ? (
-                <span className="text-sm text-emerald-700">
-                  Scoring saved.
-                </span>
+              {save.isSuccess &&
+              !weighting &&
+              !target &&
+              !Object.keys(edits).length ? (
+                <span className="text-sm text-emerald-700">Scoring saved.</span>
               ) : null}
               {save.isError ? (
                 <span role="alert" className="text-sm text-red-700">
@@ -426,12 +476,8 @@ export default function ProjectAssessmentPage() {
 function ReadOnly({ label, value }: { label: string; value: string }) {
   return (
     <div>
-      <p className="text-[13px] text-slate-500">
-        {label}
-      </p>
-      <p className="mt-1 text-sm font-semibold text-slate-800">
-        {value}
-      </p>
+      <p className="text-[13px] text-slate-500">{label}</p>
+      <p className="mt-1 text-sm font-semibold text-slate-800">{value}</p>
     </div>
   );
 }

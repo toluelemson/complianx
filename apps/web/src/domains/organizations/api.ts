@@ -20,10 +20,18 @@ export type CompanyMember = {
   createdAt: string;
 };
 
-export type Invitation = { id: string; email: string; token: string; expiresAt: string; acceptedAt?: string | null };
+export type Invitation = {
+  id: string;
+  email: string;
+  token: string;
+  expiresAt: string;
+  acceptedAt?: string | null;
+};
 
 export function getCompany() {
-  return api.get<{ company: Company; members: CompanyMember[] }>('/company').then((response) => response.data);
+  return api
+    .get<{ company: Company; members: CompanyMember[] }>('/company')
+    .then((response) => response.data);
 }
 
 export function renameCompany(name: string) {
@@ -31,7 +39,9 @@ export function renameCompany(name: string) {
 }
 
 export function updateCompanyProfile(payload: Record<string, unknown>) {
-  return api.patch<Company>('/company/profile', payload).then((response) => response.data);
+  return api
+    .patch<Company>('/company/profile', payload)
+    .then((response) => response.data);
 }
 
 export function removeCompanyMember(memberId: string) {
@@ -45,23 +55,32 @@ export function leaveCompany() {
 }
 
 export function listInvitations() {
-  return api.get<Invitation[]>('/invitations').then((response) => response.data);
+  return api
+    .get<Invitation[]>('/invitations')
+    .then((response) => response.data);
 }
 
 export function createInvitation(payload: { email: string }) {
-  return api.post<Invitation>('/invitations', payload).then((response) => response.data);
+  return api
+    .post<Invitation>('/invitations', payload)
+    .then((response) => response.data);
 }
 
 export function createCompany(name?: string) {
   return api
-    .post<{ companyId: string; company: Company }>('/company/create', { name: name?.trim() || undefined })
+    .post<{
+      companyId: string;
+      company: Company;
+    }>('/company/create', { name: name?.trim() || undefined })
     .then((response) => response.data);
 }
 
 export function listUsers() {
-  return api.get('/users').then((response) => response.data);
+  return api.get<CompanyMember[]>('/users').then((response) => response.data);
 }
 
-export function updateUserRole(id: string, role: string) {
-  return api.patch(`/users/${id}/role`, { role }).then((response) => response.data);
+export function updateUserRole(id: string, role: CompanyMember['role']) {
+  return api
+    .patch<CompanyMember>(`/users/${id}/role`, { role })
+    .then((response) => response.data);
 }
