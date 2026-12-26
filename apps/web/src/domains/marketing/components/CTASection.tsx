@@ -21,7 +21,7 @@ export function CTASection() {
               <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[var(--marketing-accent)]">
                 Start with the classification questionnaire
               </p>
-              <h2 className="mt-4 text-3xl font-semibold tracking-tight text-[var(--cx-text)] sm:text-5xl">
+              <h2 className="mt-4 text-[clamp(1.5rem,7.5vw,1.875rem)] font-semibold leading-tight tracking-tight [overflow-wrap:anywhere] text-[var(--cx-text)] sm:text-5xl">
                 Turn AI-system answers into{' '}
                 <span className="text-[var(--marketing-accent)]">
                   reviewable documentation.
