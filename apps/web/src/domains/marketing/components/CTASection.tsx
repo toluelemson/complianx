@@ -35,7 +35,6 @@ export function CTASection() {
               <Button
                 asChild
                 size="lg"
-                className="bg-[var(--cx-brand)] text-white hover:bg-[var(--cx-brand-hover)]"
               >
                 <Link
                   to="/eu-ai-act-checker?source=cta_section"

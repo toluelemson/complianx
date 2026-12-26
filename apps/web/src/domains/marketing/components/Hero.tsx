@@ -25,7 +25,7 @@ export function Hero() {
             <Button
               asChild
               size="lg"
-              className="w-full bg-[#d40c2e] px-7 text-white hover:bg-[#e21236] sm:w-auto"
+              className="w-full px-7 sm:w-auto"
             >
               <Link
                 to="/eu-ai-act-checker?source=hero"

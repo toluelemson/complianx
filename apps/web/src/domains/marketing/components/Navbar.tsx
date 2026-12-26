@@ -98,7 +98,6 @@ export function Navbar({ fromLanding = true }: { fromLanding?: boolean }) {
           <Button
             asChild
             size="sm"
-            className="bg-[#d40c2e] text-white hover:bg-[#e21236]"
           >
             <MarketingSubmitSystemLink source="navbar">
               Submit your system
@@ -139,7 +138,7 @@ export function Navbar({ fromLanding = true }: { fromLanding?: boolean }) {
             </Button>
             <Button
               asChild
-              className="justify-start rounded-md bg-[#d40c2e] text-white hover:bg-[#e21236]"
+              className="justify-start rounded-md"
             >
               <MarketingSubmitSystemLink
                 source="navbar"

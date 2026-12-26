@@ -332,6 +332,10 @@
 /* Production did not load embedded fonts; keep that same public typography
  * while the signed-in workspace retains its bundled Inter/Montserrat fonts. */
 .ndx-marketing {
+  --cx-brand: #a33245;
+  --cx-brand-hover: #8c293a;
+  --hz-color-brand: var(--cx-brand);
+  --hz-color-brand-hover: var(--cx-brand-hover);
   --marketing-accent: var(--cx-brand);
   --marketing-paper: var(--cx-surface-subtle);
   --marketing-tint: var(--cx-brand-subtle);
