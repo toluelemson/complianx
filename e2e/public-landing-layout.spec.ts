@@ -2,6 +2,21 @@ import { expect, test } from '@playwright/test';
 
 test.use({ storageState: { cookies: [], origins: [] }, reducedMotion: 'reduce' });
 
+test('homepage and standalone pricing use the Neuraldocx brand palette', async ({ page }) => {
+  const brand = 'rgb(212, 12, 46)';
+  await page.goto('/');
+  await expect(page.locator('#product h1 span')).toHaveCSS('color', brand);
+  await expect(page.locator('#solutions')).toHaveCSS('background-color', 'rgb(245, 245, 245)');
+  const selection = page.locator('.ndx-evidence-selection');
+  await expect(selection).toHaveCSS('box-shadow', /rgb\(212, 12, 46\)/);
+
+  for (const path of ['/', '/pricing']) {
+    await page.goto(path);
+    await expect(page.locator('[data-plan="pro"]')).toHaveCSS('border-color', brand);
+    await expect(page.locator('[data-plan="enterprise"]')).toHaveCSS('background-color', 'rgb(250, 250, 250)');
+  }
+});
+
 for (const width of [1440, 768, 390, 320]) {
   test(`homepage controls and layout are usable at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });

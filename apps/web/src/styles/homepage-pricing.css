@@ -43,8 +43,8 @@
 }
 
 .ndx-plans [data-plan='enterprise'] {
-  background: var(--ndx-avatar);
-  --marketing-tint: color-mix(in srgb, var(--ndx-avatar-text) 9%, var(--ndx-avatar));
+  background: var(--cx-surface-subtle);
+  --marketing-tint: var(--cx-canvas);
 }
 
 .ndx-plan-heading {
@@ -332,11 +332,11 @@
 /* Production did not load embedded fonts; keep that same public typography
  * while the signed-in workspace retains its bundled Inter/Montserrat fonts. */
 .ndx-marketing {
-  --marketing-accent: var(--ndx-info-text);
-  --marketing-paper: color-mix(in srgb, var(--ndx-avatar) 20%, var(--cx-surface));
-  --marketing-tint: color-mix(in srgb, var(--ndx-avatar) 60%, var(--cx-surface));
-  --marketing-line: color-mix(in srgb, var(--ndx-avatar-text) 20%, var(--cx-surface));
-  --marketing-band: color-mix(in srgb, var(--ndx-avatar) 85%, var(--cx-surface));
+  --marketing-accent: var(--cx-brand);
+  --marketing-paper: var(--cx-surface-subtle);
+  --marketing-tint: var(--cx-brand-subtle);
+  --marketing-line: var(--cx-border-strong);
+  --marketing-band: var(--cx-canvas);
   --cx-font-body: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --cx-font-control: var(--cx-font-body);
   --hz-font-control: var(--cx-font-body);
