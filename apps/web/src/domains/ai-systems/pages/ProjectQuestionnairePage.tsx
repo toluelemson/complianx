@@ -6,7 +6,6 @@ import {
   useSearchParams,
 } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AppShell } from '@/app/layout/AppShell';
 import { useAuth } from '@/app/providers/AuthContext';
 import { ArrowLeft, ArrowRight, Check } from 'lucide-react';
 import { WorkspaceLink } from '@/app/layout/WorkspaceLink';
@@ -336,7 +335,7 @@ function Questionnaire({ projectId }: { projectId: string }) {
 
   if (!initializing && !token) return <Navigate to="/login" replace />;
   return (
-    <AppShell projectId={projectId}>
+    <>
       <div className="ndx-stack">
         {error && (
           <div role="alert" className="ndx-notice">
@@ -541,6 +540,6 @@ function Questionnaire({ projectId }: { projectId: string }) {
           </div>
         )}
       </div>
-    </AppShell>
+    </>
   );
 }

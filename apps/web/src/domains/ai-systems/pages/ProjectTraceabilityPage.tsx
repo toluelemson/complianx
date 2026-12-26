@@ -10,7 +10,6 @@ import { ChevronRight } from 'lucide-react';
 import { useRefreshCompliance } from '../lib/compliance';
 import '@/styles/traceability.css';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { AppShell } from '@/app/layout/AppShell';
 import { useAuth } from '@/app/providers/AuthContext';
 import { RequirementMetadata } from '../components/RequirementMetadata';
 import {
@@ -168,7 +167,7 @@ export default function ProjectTraceabilityPage() {
   ].some((mutation) => mutation.isError);
   const base = `/projects/${projectId}`;
   return (
-    <AppShell projectId={projectId}>
+    <>
       <div className="ndx-stack ndx-trace">
         <div className="ndx-between">
           <h2>Compliance traceability</h2>
@@ -269,7 +268,7 @@ export default function ProjectTraceabilityPage() {
           </>
         )}
       </div>
-    </AppShell>
+    </>
   );
 }
 

@@ -1,7 +1,6 @@
 import { Navigate, useParams } from 'react-router-dom';
 import { WorkspaceLink } from '@/app/layout/WorkspaceLink';
 import { ChevronRight } from 'lucide-react';
-import { AppShell } from '@/app/layout/AppShell';
 import { useAuth } from '@/app/providers/AuthContext';
 
 const tools = [
@@ -44,17 +43,15 @@ export default function ProjectAdvancedPage() {
   if (!initializing && !token) return <Navigate to="/login" replace />;
 
   return (
-    <AppShell projectId={projectId}>
-      <section className="ndx-narrow ndx-surface">
-        <div className="ndx-section-heading"><h2>Advanced tools</h2></div>
-        {tools.map(tool => (
-          <WorkspaceLink key={tool.path} to={`/projects/${projectId}/${tool.path}`}
-            className="ndx-row" style={{ gridTemplateColumns: 'minmax(0, 1fr) 16px' }}>
-            <span><strong>{tool.label}</strong><small>{tool.description}</small></span>
-            <ChevronRight size={16}/>
-          </WorkspaceLink>
-        ))}
-      </section>
-    </AppShell>
+    <section className="ndx-narrow ndx-surface">
+      <div className="ndx-section-heading"><h2>Advanced tools</h2></div>
+      {tools.map(tool => (
+        <WorkspaceLink key={tool.path} to={`/projects/${projectId}/${tool.path}`}
+          className="ndx-row" style={{ gridTemplateColumns: 'minmax(0, 1fr) 16px' }}>
+          <span><strong>{tool.label}</strong><small>{tool.description}</small></span>
+          <ChevronRight size={16}/>
+        </WorkspaceLink>
+      ))}
+    </section>
   );
 }

@@ -17,9 +17,6 @@ vi.mock('@/app/providers/AuthContext', () => ({
     initializing: false,
   }),
 }));
-vi.mock('@/app/layout/AppShell', () => ({
-  AppShell: ({ children }: { children: React.ReactNode }) => children,
-}));
 vi.mock('../api', () => ({
   getProject: vi.fn().mockResolvedValue({ name: 'Project', viewerRole: 'OWNER' }),
   getOrganizationProfile: vi.fn(),

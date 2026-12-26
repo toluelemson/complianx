@@ -61,6 +61,7 @@ export function ProjectHeader({ projectId }: { projectId: string }) {
     queryFn: () => getProjectWorkflowSummary(projectId),
     staleTime: 15_000,
   });
+  if (!activeCompanyId || (current === 'overview' && summary.isError)) return null;
   const name = summary.data?.name ?? (summary.isError ? 'AI system' : 'Loading system…');
   return (
     <header className="ndx-project-header">

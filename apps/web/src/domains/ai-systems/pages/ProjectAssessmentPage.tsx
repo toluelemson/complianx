@@ -4,7 +4,6 @@ import { WorkspaceLink as Link } from '@/app/layout/WorkspaceLink';
 import { Button } from '@/shared/components/ui/button';
 import { displayLabel } from '@/shared/utilities/display';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AppShell } from '@/app/layout/AppShell';
 import { useAuth } from '@/app/providers/AuthContext';
 import { RequirementMetadata } from '../components/RequirementMetadata';
 import {
@@ -139,7 +138,7 @@ function AssessmentScoring({ projectId }: { projectId: string }) {
 
   if (!initializing && !token) return <Navigate to="/login" replace />;
   return (
-    <AppShell title="Compliance scoring" projectId={projectId}>
+    <>
       <div className="ndx-stack">
         <div className="ndx-between">
           <h2>Compliance scoring</h2>
@@ -469,7 +468,7 @@ function AssessmentScoring({ projectId }: { projectId: string }) {
           </>
         ) : null}
       </div>
-    </AppShell>
+    </>
   );
 }
 

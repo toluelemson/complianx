@@ -15,9 +15,6 @@ vi.mock('@/app/providers/AuthContext', () => ({
   }),
 }));
 
-vi.mock('@/app/layout/AppShell', () => ({
-  AppShell: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
 
 vi.mock('@/domains/regulatory-frameworks/api', () => ({
   loadPublicQuestionPack: vi.fn(),

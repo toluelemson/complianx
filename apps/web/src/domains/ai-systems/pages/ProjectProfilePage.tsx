@@ -2,7 +2,6 @@ import { useState, type FormEvent } from 'react';
 import { Navigate, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiErrorMessage } from '@/shared/utilities/api-error';
-import { AppShell } from '@/app/layout/AppShell';
 import { useAuth } from '@/app/providers/AuthContext';
 import { Button } from '@/shared/components/ui/button';
 import { Input } from '@/shared/components/ui/input';
@@ -42,13 +41,11 @@ export default function ProjectProfilePage({
     organization || profileKey === 'organization-profile';
   if (!initializing && !token) return <Navigate to="/login" replace />;
   return (
-    <AppShell projectId={projectId}>
-      <ProfileBody
-        key={activeCompanyId + ':' + projectId}
-        projectId={projectId}
-        organization={legacyOrganization}
-      />
-    </AppShell>
+    <ProfileBody
+      key={activeCompanyId + ':' + projectId}
+      projectId={projectId}
+      organization={legacyOrganization}
+    />
   );
 }
 

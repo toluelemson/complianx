@@ -6,7 +6,6 @@ import { Button } from '@/shared/components/ui/button';
 import { displayLabel } from '@/shared/utilities/display';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
-import { AppShell } from '@/app/layout/AppShell';
 import { useAuth } from '@/app/providers/AuthContext';
 import {
   analyzeCohorts,
@@ -502,7 +501,7 @@ export default function ProjectTrustPage() {
   );
 
   return (
-    <AppShell projectId={projectId}>
+    <>
       <div className="ndx-page-heading">
         <h2>Trust assessment</h2>
         <div className="ndx-actions">
@@ -1111,7 +1110,7 @@ export default function ProjectTrustPage() {
           </div>
         </aside>
       </div>
-    </AppShell>
+    </>
   );
 }
 

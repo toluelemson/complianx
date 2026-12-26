@@ -13,9 +13,6 @@ vi.mock('@/app/providers/AuthContext', () => ({
     activeCompanyId: 'company-1',
   }),
 }));
-vi.mock('@/app/layout/AppShell', () => ({
-  AppShell: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
 vi.mock('../api', async () => {
   const actual = await vi.importActual<typeof api>('../api');
   return {

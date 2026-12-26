@@ -2,20 +2,34 @@ import { Component, Suspense, type ReactNode } from 'react';
 import { useLocation } from 'react-router-dom';
 import { Button } from '@/shared/components/ui/button';
 
-type RouteBoundaryProps = { children: ReactNode };
+type RouteBoundaryProps = {
+  children: ReactNode;
+  resetKey?: string;
+  inline?: boolean;
+};
 
-export function RouteBoundary({ children }: RouteBoundaryProps) {
+export function RouteBoundary({
+  children,
+  resetKey,
+  inline,
+}: RouteBoundaryProps) {
   const { pathname } = useLocation();
 
   return (
-    <RouteErrorBoundary key={pathname}>
+    <RouteErrorBoundary key={resetKey ?? pathname} inline={inline}>
       <Suspense
         fallback={
-          <main className="flex min-h-screen items-center justify-center bg-background p-6">
-            <p role="status" className="text-muted-foreground">
-              Loading page…
+          inline ? (
+            <p role="status" className="ndx-muted">
+              Loading section…
             </p>
-          </main>
+          ) : (
+            <main className="flex min-h-screen items-center justify-center bg-background p-6">
+              <p role="status" className="text-muted-foreground">
+                Loading page…
+              </p>
+            </main>
+          )
         }
       >
         {children}
@@ -37,15 +51,23 @@ class RouteErrorBoundary extends Component<
   render() {
     if (!this.state.failed) return this.props.children;
 
+    const Container = this.props.inline ? 'section' : 'main';
+    const height = this.props.inline ? 'min-h-32' : 'min-h-screen';
     return (
-      <main className="grid min-h-screen place-content-center justify-items-center gap-4 bg-background p-6 text-center">
+      <Container
+        className={`grid ${height} place-content-center justify-items-center gap-4 bg-background p-6 text-center`}
+      >
         <div role="alert">
-          <h1 className="text-xl font-semibold">This page couldn’t load</h1>
+          {this.props.inline ? (
+            <h2>This section couldn’t load</h2>
+          ) : (
+            <h1 className="text-xl font-semibold">This page couldn’t load</h1>
+          )}
         </div>
         <Button type="button" onClick={() => window.location.reload()}>
           Reload page
         </Button>
-      </main>
+      </Container>
     );
   }
 }

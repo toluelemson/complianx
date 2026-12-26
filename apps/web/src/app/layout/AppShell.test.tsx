@@ -4,10 +4,12 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { AppShell } from './AppShell';
+import App from '../App';
 import api from '@/platform/api/client';
 
 vi.mock('@/app/providers/AuthContext', () => ({
   useAuth: () => ({
+    token: 'test-session',
     user: { id: 'user-1', role: 'USER', companies: [] },
     activeCompanyId: 'company-1',
     logout: vi.fn(),
@@ -17,6 +19,9 @@ vi.mock('@/app/providers/AuthContext', () => ({
 vi.mock('@/domains/billing/components/BillingModal', () => ({
   default: () => null,
 }));
+vi.mock('@/domains/ai-systems/pages/ProjectReviewPage', () => {
+  throw new Error('Review module unavailable');
+});
 vi.mock('@/platform/api/client', () => ({
   __esModule: true,
   default: { get: vi.fn(), post: vi.fn() },
@@ -42,10 +47,22 @@ function renderShell(path = '/dashboard', projectId?: string) {
   );
 }
 
-describe('AppShell notifications', () => {
+describe('AppShell', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(api.get).mockImplementation((path: string) => {
+      if (path === '/projects/project-1/workflow-summary') {
+        return Promise.resolve({
+          data: {
+            name: 'CarePath',
+            completedStages: [],
+            actions: [],
+            workflowStatus: 'DRAFT',
+          },
+        });
+      }
+      if (path === '/company')
+        return Promise.resolve({ data: { company: { name: 'Clinic' } } });
       if (path === '/notifications/count')
         return Promise.resolve({ data: { count: 1 } });
       if (path.startsWith('/notifications?')) {
@@ -92,6 +109,35 @@ describe('AppShell notifications', () => {
     expect(
       screen.getByRole('link', { name: 'Advanced tools' }),
     ).toHaveAttribute('href', '/projects/project-1/advanced');
+  });
+
+  it('keeps project navigation available when a section fails to load', async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/projects/project-1/review-approval']}>
+          <App />
+        </MemoryRouter>
+      </QueryClientProvider>,
+      { onCaughtError: vi.fn() },
+    );
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'This section couldn’t load',
+    );
+    const stages = screen.getByRole('navigation', { name: 'Project stages' });
+    fireEvent.click(screen.getByRole('link', { name: 'Overview' }));
+    expect(
+      await screen.findByRole('heading', { name: 'System details' }),
+    ).toBeVisible();
+    expect(stages).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Overview' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('presents the canonical five-stage workflow and keeps comply tasks available', () => {
