@@ -46,8 +46,9 @@ export function ProjectReviewControls({
   const status = project.workflowStatus ?? 'DRAFT';
   const owner = role === 'OWNER';
   const membershipRole = user?.companies?.find(m => m.companyId === activeCompanyId)?.role;
-  const admin = membershipRole === 'ADMIN' || user?.role === 'ADMIN';
-  const userRole = admin ? 'ADMIN' : membershipRole;
+  const userRole =
+    membershipRole ?? (!user?.companies?.length ? user?.role : undefined);
+  const admin = userRole === 'ADMIN';
   const canStartReview = canStartProjectReview(role, userRole);
   const canApprove = canApproveProject(role, userRole);
   const canRequestChanges = canRequestProjectChanges(role, userRole);

@@ -34,27 +34,21 @@ export class UsersController {
     ).companyId;
   }
 
-  private ensureAdmin(req: any) {
-    const companyId = this.resolveCompanyId(req);
-    const membership = this.companyContext.resolveCompany(
+  private resolveAdminCompany(req: any) {
+    const { companyId, membership } = this.companyContext.resolveCompany(
       req.user,
-      companyId,
-    ).membership;
+      (req.headers?.['x-company-id'] as string | undefined) ?? undefined,
+    );
     const membershipRole = membership?.role;
-    if (
-      req.user?.role !== 'ADMIN' &&
-      membershipRole !== 'ADMIN' &&
-      membershipRole !== 'COMPANY_ADMIN'
-    ) {
+    if (membershipRole !== 'ADMIN' && membershipRole !== 'COMPANY_ADMIN') {
       throw new ForbiddenException('Admin access required');
     }
+    return companyId;
   }
 
   @Get()
   async list(@Request() req) {
-    this.ensureAdmin(req);
-    const companyId = this.resolveCompanyId(req);
-    return this.usersService.listByCompany(companyId);
+    return this.usersService.listByCompany(this.resolveAdminCompany(req));
   }
 
   @Get('me')
@@ -73,12 +67,10 @@ export class UsersController {
     @Body() dto: UpdateRoleDto,
     @Request() req,
   ) {
-    this.ensureAdmin(req);
-    const companyId = this.resolveCompanyId(req);
     return this.usersService.updateRole({
       targetUserId: id,
       role: dto.role,
-      companyId,
+      companyId: this.resolveAdminCompany(req),
     });
   }
 

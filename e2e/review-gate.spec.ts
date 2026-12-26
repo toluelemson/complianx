@@ -13,7 +13,9 @@ test('Mia sees what needs fixing before asking for a review', async ({
   await expect(
     page.getByRole('heading', { name: 'Review and approval flow' }),
   ).toBeVisible();
-  await expect(page.getByText('Complete the submission checks below.')).toBeVisible();
+  await expect(
+    page.getByText('Complete the submission checks below.'),
+  ).toBeVisible();
   await expect(
     page.getByRole('button', { name: 'Send for review' }),
   ).toBeDisabled();
@@ -42,4 +44,31 @@ test('legacy bookmarks preserve project context and documentation remains editab
   await expect(
     page.getByRole('heading', { name: 'Review and approval flow' }),
   ).toBeVisible();
+});
+
+test('a report blocker opens the specific requirement and the dashboard keeps its filters', async ({
+  page,
+}) => {
+  await page.goto('/dashboard');
+  const search = page.getByRole('searchbox', { name: 'Search systems' });
+  await search.fill('E2E support assistant');
+  await page
+    .getByRole('link', { name: /E2E support assistant/ })
+    .first()
+    .click();
+  await page.getByRole('link', { name: '5. Report' }).click();
+  await expect(
+    page.getByRole('button', { name: 'Create export' }),
+  ).toBeDisabled();
+  const blocker = page
+    .getByRole('listitem')
+    .filter({ hasText: 'E2E requirement control' })
+    .first();
+  await blocker.getByRole('link', { name: 'Open requirement' }).click();
+  await expect(
+    page.getByRole('heading', { name: 'E2E requirement control' }),
+  ).toBeVisible();
+  await page.getByRole('link', { name: 'AI systems', exact: true }).click();
+  await expect(search).toHaveValue('E2E support assistant');
+  await expect(page.getByRole('row')).toHaveCount(2);
 });

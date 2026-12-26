@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Navigate, useLocation, useParams, useSearchParams } from 'react-router-dom';
+import {
+  Navigate,
+  useLocation,
+  useParams,
+  useSearchParams,
+} from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AppShell } from '@/app/layout/AppShell';
 import { useAuth } from '@/app/providers/AuthContext';
@@ -7,8 +12,15 @@ import { ArrowLeft, ArrowRight, Check } from 'lucide-react';
 import { WorkspaceLink } from '@/app/layout/WorkspaceLink';
 import { Button } from '@/shared/components/ui/button';
 import { displayLabel } from '@/shared/utilities/display';
-import { Question, QuestionSteps } from '@/domains/regulatory-frameworks/components/Question';
-import { firstIncompleteStep, pruneHiddenAnswers, visibleSteps } from '@/domains/regulatory-frameworks/questionnaire';
+import {
+  Question,
+  QuestionSteps,
+} from '@/domains/regulatory-frameworks/components/Question';
+import {
+  firstIncompleteStep,
+  pruneHiddenAnswers,
+  visibleSteps,
+} from '@/domains/regulatory-frameworks/questionnaire';
 import { loadPublicQuestionPack } from '@/domains/regulatory-frameworks/api';
 import {
   createProjectAssessment,
@@ -49,7 +61,8 @@ function Questionnaire({ projectId }: { projectId: string }) {
   const { state } = useLocation();
   const panel = useRef<HTMLElement>(null);
   const client = useQueryClient();
-  const [created, setCreated] = useState<Awaited<ReturnType<typeof createProjectAssessment>>>();
+  const [created, setCreated] =
+    useState<Awaited<ReturnType<typeof createProjectAssessment>>>();
   const [editedAnswers, setAnswers] = useState<Record<string, unknown> | null>(
     null,
   );
@@ -69,9 +82,18 @@ function Questionnaire({ projectId }: { projectId: string }) {
   });
 
   const result = classification.data;
-  const canEdit = Boolean(['OWNER', 'REVIEWER', 'APPROVER'].includes(project.data?.viewerRole ?? '') ||
-    user?.companies?.some(m => m.companyId === activeCompanyId && m.role === 'ADMIN'));
-  const version = created?.packVersion ?? result?.draft?.packVersion ?? result?.assessment?.packVersion;
+  const canEdit = Boolean(
+    ['OWNER', 'REVIEWER', 'APPROVER'].includes(
+      project.data?.viewerRole ?? '',
+    ) ||
+      user?.companies?.some(
+        (m) => m.companyId === activeCompanyId && m.role === 'ADMIN',
+      ),
+  );
+  const version =
+    created?.packVersion ??
+    result?.draft?.packVersion ??
+    result?.assessment?.packVersion;
   // Older assessments may predate the stored questionnaire.
   const legacyPack = useQuery({
     queryKey: ['legacy-questionnaire', projectId, activeCompanyId],
@@ -127,7 +149,11 @@ function Questionnaire({ projectId }: { projectId: string }) {
           answer.valueJson,
         ]),
       );
-    return pruneHiddenAnswers(pack ?? null, { ...answers, ...profileAnswers }, profileDerivedQuestionKeys);
+    return pruneHiddenAnswers(
+      pack ?? null,
+      { ...answers, ...profileAnswers },
+      profileDerivedQuestionKeys,
+    );
   }, [
     classification.data,
     editedAnswers,
@@ -230,7 +256,8 @@ function Questionnaire({ projectId }: { projectId: string }) {
         }),
       ]);
     },
-    onError: () => setError('Classification failed. Check your answers and retry.'),
+    onError: () =>
+      setError('Classification failed. Check your answers and retry.'),
   });
   const reassess = useMutation({
     mutationFn: () => createProjectAssessment(projectId),
@@ -249,11 +276,24 @@ function Questionnaire({ projectId }: { projectId: string }) {
   });
   const steps = useMemo(
     () =>
-      visibleSteps((pack?.steps ?? []).filter(step => step.key !== 'readiness'), effectiveAnswers, profileDerivedQuestionKeys)
-        .map(step => ({ ...step, title: STEP_TITLES[step.key] ?? step.title })),
+      visibleSteps(
+        (pack?.steps ?? []).filter((step) => step.key !== 'readiness'),
+        effectiveAnswers,
+        profileDerivedQuestionKeys,
+      ).map((step) => ({
+        ...step,
+        title: STEP_TITLES[step.key] ?? step.title,
+      })),
     [pack, effectiveAnswers, profileDerivedQuestionKeys],
   );
-  const currentStep = Math.max(0, Math.min(stepIndex, steps.length - 1));
+  const firstIncomplete = firstIncompleteStep(steps, effectiveAnswers);
+  const currentStep = Math.max(
+    0,
+    Math.min(
+      stepIndex,
+      firstIncomplete < 0 ? steps.length - 1 : firstIncomplete,
+    ),
+  );
   const step = steps[currentStep];
   const obligations = useQuery({
     queryKey: ['obligations', projectId, activeCompanyId],
@@ -261,12 +301,16 @@ function Questionnaire({ projectId }: { projectId: string }) {
     queryFn: () => listProjectObligations(projectId),
   });
 
-  const firstIncomplete = firstIncompleteStep(steps, effectiveAnswers);
   const missing = firstIncomplete === currentStep;
   const busy = save.isPending || classify.isPending || reassess.isPending;
-  const startNew = result?.assessment?.status === 'FINALIZED' || result?.reviewStatus !== 'PENDING' || searchParams.has('reassess');
+  const startNew =
+    result?.assessment?.status === 'FINALIZED' ||
+    result?.reviewStatus !== 'PENDING' ||
+    searchParams.has('reassess');
   const showingResult = result && !editing;
-  const ready = Boolean(pack && assessmentId && !savedAnswers.isLoading && !busy);
+  const ready = Boolean(
+    pack && assessmentId && !savedAnswers.isLoading && !busy,
+  );
   const next = currentStep + 1;
   const finalStep = next >= steps.length;
 
@@ -291,78 +335,212 @@ function Questionnaire({ projectId }: { projectId: string }) {
   }
 
   if (!initializing && !token) return <Navigate to="/login" replace />;
-  return <AppShell projectId={projectId}>
-    <div className="ndx-stack">
-      {error && <div role="alert" className="ndx-notice">{error}</div>}
-      {classification.isError || project.isError ? <p role="alert" className="ndx-notice">
-        Could not load the current assessment.
-        <button className="ndx-link" onClick={() => { void classification.refetch(); void project.refetch(); }}>Retry</button>
-      </p> : showingResult && project.data ? <ClassificationResult
-        project={project.data} result={result} pack={pack} canEdit={canEdit}
-        requirements={(obligations.data ?? []).filter(item => item.status !== 'NOT_APPLICABLE')}
-        loading={obligations.isLoading} failed={obligations.isError} retry={() => void obligations.refetch()}
-        busy={busy || savedAnswers.isLoading || !pack} reassess={startNew}
-        edit={() => {
-          if (!result.draft && startNew) { reassess.mutate(); return; }
-          setEditing(true);
-          setStepIndex(0);
-        }}
-      /> : !project.data || !classification.isSuccess ? <p role="status">Loading assessment…</p>
-        : !canEdit ? <section className="ndx-surface ndx-pad ndx-stack">
-          <h2>Check what applies</h2>
-          <p>Ask the project owner to complete the applicability check.</p>
-        </section> : legacyPack.isError || (savedAnswers.isError && !editedAnswers) ? <p role="alert" className="ndx-notice">
-          Could not load the questionnaire.
-          <button className="ndx-link" onClick={() => void (legacyPack.isError ? legacyPack.refetch() : savedAnswers.refetch())}>Retry</button>
-        </p> : !assessmentId || !pack || savedAnswers.isLoading ? <p role="status">Preparing your saved assessment…</p>
-        : <div className="ndx-split ndx-assessment">
-          <section className="ndx-surface ndx-pad ndx-stack ndx-questions" ref={panel} tabIndex={-1}>
-            <div className="ndx-between">
-              <h2>Check what applies</h2>
-              {save.isSuccess && !classify.isPending ? <span role="status" className="ndx-save-label"><Check size={16}/>Progress saved</span> :
-                <small>{steps.length ? 'Step ' + next + ' of ' + steps.length : 'Profile answers ready'}</small>}
-            </div>
-            <QuestionSteps steps={steps} index={currentStep} firstIncomplete={firstIncomplete} busy={busy} onStep={moveTo} />
-            <fieldset className="ndx-question-fields" disabled={busy}>
-              {step?.questions.map(question => <Question key={question.key} question={question}
-                value={effectiveAnswers[question.key]} onChange={value => {
-                  save.reset();
-                  setAnswers({ ...effectiveAnswers, [question.key]: value });
-                }}/>)}
-            </fieldset>
-            {!step && <p>Review the system profile and run the applicability check using its saved details.</p>}
-            {missing && <small>Complete the required answers to continue.</small>}
-            <div className="ndx-between">
-              <div className="flex flex-wrap gap-2">
-                {currentStep > 0 && <Button variant="ghost" onClick={() => moveTo(currentStep - 1)} disabled={busy}>
-                  <ArrowLeft size={16}/>Back
-                </Button>}
-                <Button variant="outline" onClick={() => save.mutate()} disabled={busy}>{save.isPending && !classify.isPending ? 'Saving…' : 'Save progress'}</Button>
-              </div>
-              <Button onClick={() => void advance()} disabled={!ready || missing}>
-                {classify.isPending ? 'Classifying…' : finalStep ? 'See what applies' : 'Continue'}<ArrowRight size={16}/>
-              </Button>
-            </div>
+  return (
+    <AppShell projectId={projectId}>
+      <div className="ndx-stack">
+        {error && (
+          <div role="alert" className="ndx-notice">
+            {error}
+          </div>
+        )}
+        {classification.isError || project.isError ? (
+          <p role="alert" className="ndx-notice">
+            Could not load the current assessment.
+            <button
+              className="ndx-link"
+              onClick={() => {
+                void classification.refetch();
+                void project.refetch();
+              }}
+            >
+              Retry
+            </button>
+          </p>
+        ) : showingResult && project.data ? (
+          <ClassificationResult
+            project={project.data}
+            result={result}
+            pack={pack}
+            canEdit={canEdit}
+            requirements={(obligations.data ?? []).filter(
+              (item) => item.status !== 'NOT_APPLICABLE',
+            )}
+            loading={obligations.isLoading}
+            failed={obligations.isError}
+            retry={() => void obligations.refetch()}
+            busy={busy || savedAnswers.isLoading || !pack}
+            reassess={startNew}
+            edit={() => {
+              if (!result.draft && startNew) {
+                reassess.mutate();
+                return;
+              }
+              setEditing(true);
+              setStepIndex(0);
+            }}
+          />
+        ) : !project.data || !classification.isSuccess ? (
+          <p role="status">Loading assessment…</p>
+        ) : !canEdit ? (
+          <section className="ndx-surface ndx-pad ndx-stack">
+            <h2>Check what applies</h2>
+            <p>Ask the project owner to complete the applicability check.</p>
           </section>
-          <aside className="ndx-surface ndx-pad ndx-stack">
-            <h2>From the system profile</h2>
-            <div><small>Intended use</small><p>{intendedUse || 'Missing'}</p></div>
-            <dl className="ndx-answer-list">
-              <div><dt>People affected</dt><dd>{affectedPersons || 'Missing'}</dd></div>
-              <div><dt>Deployment</dt><dd>{deployment || 'Missing'}</dd></div>
-              <div><dt>Role</dt><dd>{operatorRoles?.length ? operatorRoles.map(displayLabel).join(', ') : 'Missing'}</dd></div>
-            </dl>
-            <WorkspaceLink to={`/projects/${projectId}/ai-system-profile`} className="ndx-row-action">Edit profile<ArrowRight size={15}/></WorkspaceLink>
-            {result && <div className="ndx-assessment-block">
-              <h3>Last classification</h3>
-              <p>{summarizeOnboarding(result, []).category}</p>
-            </div>}
-            <div className="ndx-assessment-block">
-              <small>EU AI Act · Questionnaire {pack.version ?? version?.version}</small>
-              <p className="ndx-muted">A qualified person must verify the preliminary result before use.</p>
-            </div>
-          </aside>
-        </div>}
-    </div>
-  </AppShell>;
+        ) : legacyPack.isError || (savedAnswers.isError && !editedAnswers) ? (
+          <p role="alert" className="ndx-notice">
+            Could not load the questionnaire.
+            <button
+              className="ndx-link"
+              onClick={() =>
+                void (legacyPack.isError
+                  ? legacyPack.refetch()
+                  : savedAnswers.refetch())
+              }
+            >
+              Retry
+            </button>
+          </p>
+        ) : !assessmentId || !pack || savedAnswers.isLoading ? (
+          <p role="status">Preparing your saved assessment…</p>
+        ) : (
+          <div className="ndx-split ndx-assessment">
+            <section
+              className="ndx-surface ndx-pad ndx-stack ndx-questions"
+              ref={panel}
+              tabIndex={-1}
+            >
+              <div className="ndx-between">
+                <h2>Check what applies</h2>
+                {save.isSuccess && !classify.isPending ? (
+                  <span role="status" className="ndx-save-label">
+                    <Check size={16} />
+                    Progress saved
+                  </span>
+                ) : (
+                  <small>
+                    {steps.length
+                      ? 'Step ' + next + ' of ' + steps.length
+                      : 'Profile answers ready'}
+                  </small>
+                )}
+              </div>
+              <QuestionSteps
+                steps={steps}
+                index={currentStep}
+                firstIncomplete={firstIncomplete}
+                busy={busy}
+                onStep={moveTo}
+              />
+              <fieldset className="ndx-question-fields" disabled={busy}>
+                {step?.questions.map((question) => (
+                  <Question
+                    key={question.key}
+                    question={question}
+                    value={effectiveAnswers[question.key]}
+                    onChange={(value) => {
+                      save.reset();
+                      setAnswers({
+                        ...effectiveAnswers,
+                        [question.key]: value,
+                      });
+                    }}
+                  />
+                ))}
+              </fieldset>
+              {!step && (
+                <p>
+                  Review the system profile and run the applicability check
+                  using its saved details.
+                </p>
+              )}
+              {missing && (
+                <small>Complete the required answers to continue.</small>
+              )}
+              <div className="ndx-between">
+                <div className="flex flex-wrap gap-2">
+                  {currentStep > 0 && (
+                    <Button
+                      variant="ghost"
+                      onClick={() => moveTo(currentStep - 1)}
+                      disabled={busy}
+                    >
+                      <ArrowLeft size={16} />
+                      Back
+                    </Button>
+                  )}
+                  <Button
+                    variant="outline"
+                    onClick={() => save.mutate()}
+                    disabled={busy}
+                  >
+                    {save.isPending && !classify.isPending
+                      ? 'Saving…'
+                      : 'Save progress'}
+                  </Button>
+                </div>
+                <Button
+                  onClick={() => void advance()}
+                  disabled={!ready || missing}
+                >
+                  {classify.isPending
+                    ? 'Classifying…'
+                    : finalStep
+                      ? 'See what applies'
+                      : 'Continue'}
+                  <ArrowRight size={16} />
+                </Button>
+              </div>
+            </section>
+            <aside className="ndx-surface ndx-pad ndx-stack">
+              <h2>From the system profile</h2>
+              <div>
+                <small>Intended use</small>
+                <p>{intendedUse || 'Missing'}</p>
+              </div>
+              <dl className="ndx-answer-list">
+                <div>
+                  <dt>People affected</dt>
+                  <dd>{affectedPersons || 'Missing'}</dd>
+                </div>
+                <div>
+                  <dt>Deployment</dt>
+                  <dd>{deployment || 'Missing'}</dd>
+                </div>
+                <div>
+                  <dt>Role</dt>
+                  <dd>
+                    {operatorRoles?.length
+                      ? operatorRoles.map(displayLabel).join(', ')
+                      : 'Missing'}
+                  </dd>
+                </div>
+              </dl>
+              <WorkspaceLink
+                to={`/projects/${projectId}/ai-system-profile`}
+                className="ndx-row-action"
+              >
+                Edit profile
+                <ArrowRight size={15} />
+              </WorkspaceLink>
+              {result && (
+                <div className="ndx-assessment-block">
+                  <h3>Last classification</h3>
+                  <p>{summarizeOnboarding(result, []).category}</p>
+                </div>
+              )}
+              <div className="ndx-assessment-block">
+                <small>
+                  EU AI Act · Questionnaire {pack.version ?? version?.version}
+                </small>
+                <p className="ndx-muted">
+                  A qualified person must verify the preliminary result before
+                  use.
+                </p>
+              </div>
+            </aside>
+          </div>
+        )}
+      </div>
+    </AppShell>
+  );
 }

@@ -3,7 +3,13 @@ import type { EuAiActQuestion, EuAiActStep } from '../types';
 import { HelpTooltip } from '@/shared/components/ui/help-tooltip';
 import '@/styles/assessment.css';
 
-export function QuestionSteps({ steps, index, firstIncomplete, busy, onStep }: {
+export function QuestionSteps({
+  steps,
+  index,
+  firstIncomplete,
+  busy,
+  onStep,
+}: {
   steps: EuAiActStep[];
   index: number;
   firstIncomplete: number;
@@ -14,9 +20,18 @@ export function QuestionSteps({ steps, index, firstIncomplete, busy, onStep }: {
   return (
     <nav className="ndx-tabs ndx-question-tabs" aria-label="Assessment steps">
       {steps.map((step, position) => (
-        <button key={step.key} aria-current={position === index ? 'step' : undefined}
-          disabled={busy || (firstIncomplete >= 0 && position > firstIncomplete)} onClick={() => onStep(position)}>
-          {position < index && (firstIncomplete < 0 || firstIncomplete > position) && <Check size={15} />}
+        <button
+          key={step.key}
+          aria-current={position === index ? 'step' : undefined}
+          disabled={
+            busy || (firstIncomplete >= 0 && position > firstIncomplete)
+          }
+          onClick={() => onStep(position)}
+        >
+          {position < index &&
+            (firstIncomplete < 0 || firstIncomplete > position) && (
+              <Check size={15} />
+            )}
           {step.title}
         </button>
       ))}
@@ -25,6 +40,22 @@ export function QuestionSteps({ steps, index, firstIncomplete, busy, onStep }: {
 }
 
 export function Question({
+  question,
+  value,
+  onChange,
+}: {
+  question: EuAiActQuestion;
+  value: unknown;
+  onChange: (value: unknown) => void;
+}) {
+  return (
+    <div>
+      <QuestionControl question={question} value={value} onChange={onChange} />
+    </div>
+  );
+}
+
+function QuestionControl({
   question,
   value,
   onChange,
@@ -45,7 +76,9 @@ export function Question({
           ) : null}
         </legend>
         {question.helperText || question.explanation ? (
-          <p className="ndx-muted mt-1">{question.helperText ?? question.explanation}</p>
+          <p className="ndx-muted mt-1">
+            {question.helperText ?? question.explanation}
+          </p>
         ) : null}
         <div className="ndx-choice-grid">
           {[true, false].map((option) => (
@@ -69,13 +102,12 @@ export function Question({
           <QuestionLabel label={question.label} />
           {question.required && <span className="ndx-required">Required</span>}
         </legend>
-        {question.helperText && <p className="ndx-muted mt-1">{question.helperText}</p>}
+        {question.helperText && (
+          <p className="ndx-muted mt-1">{question.helperText}</p>
+        )}
         <div className="ndx-choice-list">
           {question.options.map((option) => (
-            <label
-              key={option.key}
-              className="ndx-choice"
-            >
+            <label key={option.key} className="ndx-choice">
               <input
                 type={question.type === 'multi' ? 'checkbox' : 'radio'}
                 name={question.key}
@@ -123,16 +155,16 @@ export function Question({
         onChange={(event) =>
           onChange(
             question.type === 'number'
-              ? event.target.value === '' ? '' : Number(event.target.value)
+              ? event.target.value === ''
+                ? ''
+                : Number(event.target.value)
               : event.target.value,
           )
         }
         className="ndx-control"
       />
       {question.helperText ? (
-        <span className="ndx-muted font-normal">
-          {question.helperText}
-        </span>
+        <span className="ndx-muted font-normal">{question.helperText}</span>
       ) : null}
     </label>
   );

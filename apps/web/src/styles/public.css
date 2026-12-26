@@ -22,6 +22,23 @@
 .ndx-password .ndx-icon-button { position: absolute; top: 50%; transform: translateY(-50%); right: 6px; }
 .ndx-auth label small { font-weight: 400; }
 
+.ndx-demo-report {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: var(--ndx-gap);
+  align-items: start;
+}
+.ndx-demo-preview { scroll-margin-block-start: 24px; }
+.ndx-demo-preview h3 { margin: 4px 0 8px; font-size: 1.125rem; }
+.ndx-demo-preview iframe { width: 100%; height: 72vh; border: 1px solid var(--cx-border); border-radius: var(--cx-radius); }
+.ndx-demo-preview > .ndx-assessment-block { gap: var(--ndx-gap); }
+@media (min-width: 966px) {
+  .ndx-demo-preview { position: sticky; top: 16px; max-height: calc(100dvh - 32px); overflow: auto; }
+  .ndx-demo-preview iframe { flex-shrink: 0; }
+}
+@media (max-width: 965px) {
+  .ndx-demo-report { grid-template-columns: minmax(0, 1fr); }
+}
 @media (max-width: 700px) {
   .ndx-public .ndx-brand span { display: inline; }
   .ndx-public .ndx-brand { font-size: 1rem; gap: 7px; }

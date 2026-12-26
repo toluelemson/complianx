@@ -112,11 +112,7 @@ function App() {
         />
         <Route
           path="/demo/eu-ai-act-report"
-          element={
-            <ProtectedRoute>
-              <EuAiActGeneratorDemoPage />
-            </ProtectedRoute>
-          }
+          element={<EuAiActGeneratorDemoPage />}
         />
         <Route
           path="/eu-ai-act-checker"

@@ -12,6 +12,14 @@ import { CompanyService } from '../../application/companies/company.service';
 import { JwtAuthGuard } from '../../../../platform/auth/jwt-auth.guard';
 import { CompanyContextService } from '../../application/membership/company-context.service';
 import { UpdateCompanyProfileDto } from '../dto/update-company-profile.dto';
+import { IsOptional, IsString, MaxLength } from 'class-validator';
+
+class CreateCompanyDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  name?: string;
+}
 
 @UseGuards(JwtAuthGuard)
 @Controller('company')
@@ -35,8 +43,8 @@ export class CompanyController {
   }
 
   @Post('create')
-  create(@Request() req, @Body('name') name?: string) {
-    return this.companyService.createCompanyForUser(req.user.userId, name);
+  create(@Request() req, @Body() dto: CreateCompanyDto) {
+    return this.companyService.createCompanyForUser(req.user.userId, dto.name);
   }
 
   @Patch()

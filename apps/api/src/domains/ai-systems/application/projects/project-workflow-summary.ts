@@ -29,6 +29,7 @@ export const projectWorkflowInclude = Prisma.validator<Prisma.ProjectInclude>()(
           select: {
             id: true,
             category: true,
+            resultSnapshot: true,
             reviewStatus: true,
             reviewerId: true,
             reviewedAt: true,
@@ -144,17 +145,19 @@ export function buildProjectWorkflowSummary(
   const registered = Boolean(
     project.intendedUse?.trim() || project.description?.trim(),
   );
-  const classified = Boolean(
+  const classificationReviewed = Boolean(
     classification?.reviewedAt &&
       classification.reviewerId &&
       classification.reviewStatus !== 'PENDING' &&
       assessment?.status !== 'DRAFT' &&
-      !reasons.length &&
-      !(
-        Array.isArray(classification.missingInformation) &&
-        classification.missingInformation.length
-      ),
+      !reasons.length,
   );
+  const classified =
+    classificationReviewed &&
+    !(
+      Array.isArray(classification?.missingInformation) &&
+      classification.missingInformation.length
+    );
   const reviewed = project.workflowStatus === 'APPROVED';
   const canReview =
     viewer.id === project.reviewerId ||
@@ -477,6 +480,12 @@ export function buildProjectWorkflowSummary(
   if (packaged) completedStages.push('report');
   const terminal = ['ARCHIVED', 'CANCELLED'].includes(project.workflowStatus);
   const blockers = items.filter((item) => item.category === 'BLOCKED');
+  const signals =
+    classification?.reviewStatus === 'OVERRIDDEN'
+      ? undefined
+      : (classification?.resultSnapshot as
+          | { high_risk?: boolean; prohibited?: boolean }
+          | undefined);
   return {
     projectId: project.id,
     name: project.name,
@@ -488,6 +497,12 @@ export function buildProjectWorkflowSummary(
     workflowStatus: project.workflowStatus,
     completedStages,
     classificationCategory: classification?.category ?? null,
+    riskCategory: signals?.prohibited
+      ? 'prohibited'
+      : signals?.high_risk
+        ? 'high_risk'
+        : null,
+    classificationReviewed,
     applicableRequirements: requirements.length,
     verifiedRequirements,
     blockers: blockers.length,
@@ -498,6 +513,10 @@ export function buildProjectWorkflowSummary(
       : (blockers[0] ??
         items.find((item) => item.category === 'ACTION_REQUIRED') ??
         items[0] ??
+        null),
+    nextReviewAction: terminal
+      ? null
+      : (items.find((item) => item.permission === 'REVIEWER_OR_APPROVER') ??
         null),
     reassessmentReasons: reasons,
     packageStatus: packaged ? 'CURRENT' : latestPackage ? 'HISTORICAL' : 'NONE',

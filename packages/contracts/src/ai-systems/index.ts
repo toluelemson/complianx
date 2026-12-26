@@ -171,12 +171,15 @@ export type ProjectWorkflowSummary = {
   workflowStatus: ProjectWorkflowStatus;
   completedStages: ProjectWorkflowStageId[];
   classificationCategory: string | null;
+  riskCategory?: 'high_risk' | 'prohibited' | null;
+  classificationReviewed?: boolean;
   applicableRequirements: number;
   verifiedRequirements: number;
   blockers: number;
   waiting: number;
   outstanding: number;
   nextAction: ProjectWorkflowAction | null;
+  nextReviewAction?: ProjectWorkflowAction | null;
   reassessmentReasons: string[];
   packageStatus: 'NONE' | 'CURRENT' | 'HISTORICAL';
 };

@@ -1,5 +1,10 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { Navigate, useLocation, useParams, useSearchParams } from 'react-router-dom';
+import { useState, type FormEvent } from 'react';
+import {
+  Navigate,
+  useLocation,
+  useParams,
+  useSearchParams,
+} from 'react-router-dom';
 import { WorkspaceLink as Link } from '@/app/layout/WorkspaceLink';
 import { ChevronRight } from 'lucide-react';
 import { useRefreshCompliance } from '../lib/compliance';
@@ -85,8 +90,17 @@ export default function ProjectTraceabilityPage() {
   const { token, initializing, activeCompanyId } = useAuth();
   const [params, setParams] = useSearchParams();
   const { state } = useLocation();
-  const active = params.get('item') ? 'requirements' : params.get('tab') ?? 'overview';
-  const tabs = [['overview', 'Overview'], ['requirements', 'Requirements'], ['assets', 'System assets'], ['records', 'Documentation'], ['stakeholders', 'People and lifecycle'], ['history', 'History']];
+  const active = params.get('item')
+    ? 'requirements'
+    : (params.get('tab') ?? 'overview');
+  const tabs = [
+    ['overview', 'Overview'],
+    ['requirements', 'Requirements'],
+    ['assets', 'System assets'],
+    ['records', 'Documentation'],
+    ['stakeholders', 'People and lifecycle'],
+    ['history', 'History'],
+  ];
   const view = tabs.some(([id]) => id === active) ? active : 'overview';
   const queryKey = ['traceability-model', projectId, activeCompanyId];
   const model = useQuery({
@@ -144,86 +158,116 @@ export default function ProjectTraceabilityPage() {
 
   if (!initializing && !token) return <Navigate to="/login" replace />;
 
-  const failed = [assetCreate, assetUpdate, documentCreate, assessorSave, lifecycleCreate, stakeholderCreate].some(mutation => mutation.isError);
+  const failed = [
+    assetCreate,
+    assetUpdate,
+    documentCreate,
+    assessorSave,
+    lifecycleCreate,
+    stakeholderCreate,
+  ].some((mutation) => mutation.isError);
   const base = `/projects/${projectId}`;
   return (
-
     <AppShell projectId={projectId}>
       <div className="ndx-stack ndx-trace">
         <div className="ndx-between">
           <h2>Compliance traceability</h2>
           <div className="ndx-actions">
-            <Link to={base + '/assessment'} className="ndx-link">Scoring</Link>
-            <Link to={base + '/compliance-package'} className="ndx-link">Audit package</Link>
+            <Link to={base + '/assessment'} className="ndx-link">
+              Scoring
+            </Link>
+            <Link to={base + '/compliance-package'} className="ndx-link">
+              Audit package
+            </Link>
           </div>
         </div>
         <nav className="ndx-tabs" aria-label="Traceability views">
-          {tabs.map(([id, label]) => <button key={id} onClick={() => setParams({tab:id}, { state })} aria-current={id === view ? 'page' : undefined}>
-            {label}
-          </button>)}
+          {tabs.map(([id, label]) => (
+            <button
+              key={id}
+              onClick={() => setParams({ tab: id }, { state })}
+              aria-current={id === view ? 'page' : undefined}
+            >
+              {label}
+            </button>
+          ))}
         </nav>
-        {failed && <p role="alert" className="ndx-notice">Could not save your changes. Check the fields and try again.</p>}
+        {failed && (
+          <p role="alert" className="ndx-notice">
+            Could not save your changes. Check the fields and try again.
+          </p>
+        )}
         {model.isLoading && <p role="status">Loading traceability…</p>}
-        {model.isError && <p role="alert" className="ndx-notice">Unable to load the traceability model.
-          <button className="ndx-link" onClick={() => void model.refetch()}>Retry</button>
-        </p>}
-        {model.data && <>
-          <ReassessmentNotice model={model.data}/>
-          {view === 'overview' && <>
-            <AssessmentContext
-              model={model.data}
-              pending={assessorSave.isPending}
-              finalizing={finalize.isPending}
-              finalizeError={finalize.isError}
-              onSave={(payload) => assessorSave.mutate(payload)}
-              onFinalize={(assessmentId) => finalize.mutate(assessmentId)}
-            />
+        {model.isError && (
+          <p role="alert" className="ndx-notice">
+            Unable to load the traceability model.
+            <button className="ndx-link" onClick={() => void model.refetch()}>
+              Retry
+            </button>
+          </p>
+        )}
+        {model.data && (
+          <>
+            <ReassessmentNotice model={model.data} />
+            {view === 'overview' && (
+              <>
+                <AssessmentContext
+                  model={model.data}
+                  pending={assessorSave.isPending}
+                  finalizing={finalize.isPending}
+                  finalizeError={finalize.isError}
+                  onSave={(payload) => assessorSave.mutate(payload)}
+                  onFinalize={(assessmentId) => finalize.mutate(assessmentId)}
+                />
 
-            <GapRecommendations model={model.data} projectId={projectId}/>
-            <TraceabilityGraph model={model.data} projectId={projectId}/>
-            <ScopeNotice model={model.data}/>
-          </>}
-          {view === 'stakeholders' && (
-            <StakeholderAndLifecycle
-              model={model.data}
-              stakeholderPending={stakeholderCreate.isPending}
-              lifecyclePending={lifecycleCreate.isPending}
-              onCreateStakeholder={(payload) =>
-                stakeholderCreate.mutate(payload)
-              }
-              onCreateLifecycle={(payload) => lifecycleCreate.mutate(payload)}
-            />
-)}
-          {view === 'assets' && (
-            <AssetStage
-              model={model.data}
-              pending={assetCreate.isPending}
-              onCreate={(payload) => assetCreate.mutate(payload)}
-              onUpdateLifecycle={(assetId, lifecycleStage) =>
-                assetUpdate.mutate({ assetId, lifecycleStage })
-              }
-            />
-)}
-          {view === 'requirements' && (
-            <RequirementStage
-              projectId={projectId}
-              model={model.data}
-              onChanged={refresh}
-            />
-)}
-          {view === 'records' && (
-            <DocumentationStage
-              model={model.data}
-              pending={documentCreate.isPending}
-              onCreate={(payload) => documentCreate.mutate(payload)}
-            />
-)}
-          {view === 'history' && <>
-            <VersionComparison model={model.data} />
-            <HistoryPanel model={model.data} />
-
-          </>}
-        </>}
+                <GapRecommendations model={model.data} projectId={projectId} />
+                <TraceabilityGraph model={model.data} projectId={projectId} />
+                <ScopeNotice model={model.data} />
+              </>
+            )}
+            {view === 'stakeholders' && (
+              <StakeholderAndLifecycle
+                model={model.data}
+                stakeholderPending={stakeholderCreate.isPending}
+                lifecyclePending={lifecycleCreate.isPending}
+                onCreateStakeholder={(payload) =>
+                  stakeholderCreate.mutate(payload)
+                }
+                onCreateLifecycle={(payload) => lifecycleCreate.mutate(payload)}
+              />
+            )}
+            {view === 'assets' && (
+              <AssetStage
+                model={model.data}
+                pending={assetCreate.isPending}
+                onCreate={(payload) => assetCreate.mutate(payload)}
+                onUpdateLifecycle={(assetId, lifecycleStage) =>
+                  assetUpdate.mutate({ assetId, lifecycleStage })
+                }
+              />
+            )}
+            {view === 'requirements' && (
+              <RequirementStage
+                projectId={projectId}
+                model={model.data}
+                onChanged={refresh}
+              />
+            )}
+            {view === 'records' && (
+              <DocumentationStage
+                model={model.data}
+                pending={documentCreate.isPending}
+                onCreate={(payload) => documentCreate.mutate(payload)}
+              />
+            )}
+            {view === 'history' && (
+              <>
+                <VersionComparison model={model.data} />
+                <HistoryPanel model={model.data} />
+              </>
+            )}
+          </>
+        )}
       </div>
     </AppShell>
   );
@@ -232,10 +276,7 @@ export default function ProjectTraceabilityPage() {
 function ReassessmentNotice({ model }: { model: TraceabilityModel }) {
   if (!model.reassessment.required) return null;
   return (
-    <section
-      role="status"
-      className="ndx-surface ndx-pad ndx-warning"
-    >
+    <section role="status" className="ndx-surface ndx-pad ndx-warning">
       <p className="font-semibold">Human reassessment required</p>
       <p className="mt-1 text-sm">
         {model.reassessment.reason} Review the changed lifecycle context and
@@ -299,9 +340,7 @@ function AssessmentContext({
     <section className="ndx-surface ndx-pad">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h2 className="ndx-trace-title">
-            Coverage and assessor
-          </h2>
+          <h2 className="ndx-trace-title">Coverage and assessor</h2>
           <p className="mt-1 text-sm text-slate-500">
             Catalogue {assessment.catalogueVersion} · version{' '}
             {assessment.versionNumber} ·{' '}
@@ -411,16 +450,20 @@ function AssessmentContext({
   );
 }
 
-function GapRecommendations({ model, projectId }: { model: TraceabilityModel; projectId: string }) {
+function GapRecommendations({
+  model,
+  projectId,
+}: {
+  model: TraceabilityModel;
+  projectId: string;
+}) {
   const blockers = model.gaps.filter((gap) => gap.severity === 'BLOCKER');
   const warnings = model.gaps.filter((gap) => gap.severity === 'WARNING');
   return (
     <section className="ndx-surface ndx-pad">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="ndx-trace-title">
-            Gap recommendations
-          </h2>
+          <h2 className="ndx-trace-title">Gap recommendations</h2>
           <p className="mt-1 text-sm text-slate-600">
             These checks identify missing traceability records. They support,
             but do not replace, human legal and conformity review.
@@ -455,12 +498,25 @@ function GapRecommendations({ model, projectId }: { model: TraceabilityModel; pr
               <p className="mt-1 text-sm text-slate-700">
                 {gap.recommendation}
               </p>
-              <Link className="ndx-row-action mt-2" to={`/projects/${projectId}/` + (gap.obligationId
-                ? 'traceability?item=' + gap.obligationId
-                : gap.category === 'ASSET' ? 'traceability?tab=assets'
-                : gap.category === 'STAKEHOLDER' || gap.category === 'LIFECYCLE' ? 'traceability?tab=stakeholders'
-                : gap.category === 'EVIDENCE' ? 'evidence'
-                : 'classification')}>Open {gap.obligationId ? 'requirement mapping' : 'details'}<ChevronRight size={14}/></Link>
+              <Link
+                className="ndx-row-action mt-2"
+                to={
+                  `/projects/${projectId}/` +
+                  (gap.obligationId
+                    ? 'traceability?item=' + gap.obligationId
+                    : gap.category === 'ASSET'
+                      ? 'traceability?tab=assets'
+                      : gap.category === 'STAKEHOLDER' ||
+                          gap.category === 'LIFECYCLE'
+                        ? 'traceability?tab=stakeholders'
+                        : gap.category === 'EVIDENCE'
+                          ? 'evidence'
+                          : 'classification')
+                }
+              >
+                Open {gap.obligationId ? 'requirement mapping' : 'details'}
+                <ChevronRight size={14} />
+              </Link>
             </li>
           ))}
         </ol>
@@ -495,9 +551,7 @@ function StakeholderAndLifecycle({
   const [stage, setStage] = useState('DESIGN');
   return (
     <section className="ndx-surface ndx-pad">
-      <h2 className="ndx-trace-title">
-        Accountable parties and lifecycle
-      </h2>
+      <h2 className="ndx-trace-title">Accountable parties and lifecycle</h2>
       <div className="mt-5 grid gap-6 xl:grid-cols-2">
         <div>
           <h3 className="font-semibold text-slate-900">Stakeholder records</h3>
@@ -707,9 +761,7 @@ function AssetStage({
   const [lifecycleStage, setLifecycleStage] = useState('DESIGN');
   return (
     <section className="ndx-surface ndx-pad">
-      <h2 className="ndx-trace-title">
-        Describe system assets
-      </h2>
+      <h2 className="ndx-trace-title">Describe system assets</h2>
       <p className="mt-1 text-sm text-slate-600">
         Record the models, datasets, interfaces, infrastructure, and human
         processes that make up the AI system.
@@ -825,23 +877,41 @@ function RequirementStage({
 }) {
   const [params, setParams] = useSearchParams();
   const { state } = useLocation();
-  const selected = model.obligations.find(item => item.id === params.get('item')) ?? model.obligations[0];
+  const selected =
+    model.obligations.find((item) => item.id === params.get('item')) ??
+    model.obligations[0];
   return (
     <section className="ndx-stack">
       <div>
-        <h2 className="ndx-trace-title">
-          Link requirements and measures
-        </h2>
+        <h2 className="ndx-trace-title">Link requirements and measures</h2>
       </div>
-      {selected && <div className="ndx-split ndx-trace-mapping">
-        <nav className="ndx-surface" aria-label="Requirement mappings">
-          {model.obligations.map(item => <button className="ndx-row" key={item.id} aria-current={selected.id === item.id ? 'location' : undefined}
-            onClick={() => setParams({ item: item.id }, { state })}>
-            <span><strong>{item.obligation.title}</strong><small>{item.obligation.aiActArticle}</small></span><ChevronRight size={16}/>
-          </button>)}
-        </nav>
-        <RequirementCard projectId={projectId} model={model} key={selected.id} obligation={selected} onChanged={onChanged}/>
-      </div>}
+      {selected && (
+        <div className="ndx-split ndx-trace-mapping">
+          <nav className="ndx-surface" aria-label="Requirement mappings">
+            {model.obligations.map((item) => (
+              <button
+                className="ndx-row"
+                key={item.id}
+                aria-current={selected.id === item.id ? 'location' : undefined}
+                onClick={() => setParams({ item: item.id }, { state })}
+              >
+                <span>
+                  <strong>{item.obligation.title}</strong>
+                  <small>{item.obligation.aiActArticle}</small>
+                </span>
+                <ChevronRight size={16} />
+              </button>
+            ))}
+          </nav>
+          <RequirementCard
+            projectId={projectId}
+            model={model}
+            key={selected.id}
+            obligation={selected}
+            onChanged={onChanged}
+          />
+        </div>
+      )}
       {!model.obligations.length ? (
         <div className="rounded-2xl border border-amber-200 bg-amber-50 p-5 text-sm text-amber-900">
           Complete Classification to generate applicable requirements.
@@ -888,7 +958,13 @@ function RequirementCard({
       <h3 className="font-semibold text-slate-900">
         {obligation.obligation.title}
       </h3>
-      <Link to={`/projects/${projectId}/requirements#requirement-${obligation.id}`} className="ndx-row-action mt-2">Open requirement<ChevronRight size={14}/></Link>
+      <Link
+        to={`/projects/${projectId}/requirements#requirement-${obligation.id}`}
+        className="ndx-row-action mt-2"
+      >
+        Open requirement
+        <ChevronRight size={14} />
+      </Link>
       <RequirementMetadata
         className="mt-1"
         requirement={obligation.obligation}
@@ -1012,7 +1088,13 @@ function RequirementCard({
   );
 }
 
-function TraceabilityGraph({ model, projectId }: { model: TraceabilityModel; projectId: string }) {
+function TraceabilityGraph({
+  model,
+  projectId,
+}: {
+  model: TraceabilityModel;
+  projectId: string;
+}) {
   return (
     <section className="ndx-surface ndx-pad">
       <h2 className="ndx-trace-title">
@@ -1067,10 +1149,7 @@ function TraceabilityGraph({ model, projectId }: { model: TraceabilityModel; pro
             },
           ];
           return (
-            <div
-              key={item.id}
-              className="ndx-trace-graph"
-            >
+            <div key={item.id} className="ndx-trace-graph">
               {nodes.map((node, index) => (
                 <div key={`${item.id}-${node.type}`} className="contents">
                   <div
@@ -1084,14 +1163,20 @@ function TraceabilityGraph({ model, projectId }: { model: TraceabilityModel; pro
                       {node.type}
                     </p>
                     <p className="mt-1 text-sm font-medium text-slate-900">
-                      {node.type === 'Requirement' ? <Link className="ndx-link" to={`/projects/${projectId}/traceability?item=${item.id}`}>{node.value}</Link> : node.value}
+                      {node.type === 'Requirement' ? (
+                        <Link
+                          className="ndx-link"
+                          to={`/projects/${projectId}/traceability?item=${item.id}`}
+                        >
+                          {node.value}
+                        </Link>
+                      ) : (
+                        node.value
+                      )}
                     </p>
                   </div>
                   {index < nodes.length - 1 ? (
-                    <span
-                      aria-hidden="true"
-                      className="ndx-trace-arrow"
-                    >
+                    <span aria-hidden="true" className="ndx-trace-arrow">
                       →
                     </span>
                   ) : null}
@@ -1138,9 +1223,7 @@ function DocumentationStage({
   };
   return (
     <section className="ndx-surface ndx-pad">
-      <h2 className="ndx-trace-title">
-        Document evidence and gaps
-      </h2>
+      <h2 className="ndx-trace-title">Document evidence and gaps</h2>
       <div className="mt-4 grid gap-3 md:grid-cols-2">
         {model.documentationItems.map((item) => (
           <article key={item.id} className="rounded-xl bg-slate-50 p-4">
@@ -1255,12 +1338,6 @@ function VersionComparison({ model }: { model: TraceabilityModel }) {
     );
   const [fromVersion, setFromVersion] = useState<string>('');
   const [toVersion, setToVersion] = useState<string>('');
-  useEffect(() => {
-    if (versions.length > 1 && !fromVersion && !toVersion) {
-      setFromVersion(versions.at(-2)?.id ?? '');
-      setToVersion(versions.at(-1)?.id ?? '');
-    }
-  }, [fromVersion, toVersion, versions]);
   if (versions.length < 2) return null;
   const from =
     versions.find((entry) => entry.id === fromVersion) ?? versions.at(-2)!;
@@ -1271,9 +1348,7 @@ function VersionComparison({ model }: { model: TraceabilityModel }) {
       <p className="text-xs font-semibold uppercase tracking-wide text-sky-700">
         Assessment comparison
       </p>
-      <h2 className="ndx-trace-title">
-        What changed between versions
-      </h2>
+      <h2 className="ndx-trace-title">What changed between versions</h2>
       <p className="mt-1 text-sm text-slate-600">
         Compare recorded assessment snapshots. Human review is required before
         relying on changes.
@@ -1322,9 +1397,7 @@ function HistoryPanel({ model }: { model: TraceabilityModel }) {
       <p className="text-xs font-semibold uppercase tracking-wide text-sky-700">
         Append-only history
       </p>
-      <h2 className="ndx-trace-title">
-        Traceability change history
-      </h2>
+      <h2 className="ndx-trace-title">Traceability change history</h2>
       <p className="mt-1 text-sm text-slate-600">
         Assessment versions and traceability edits are recorded with the actor
         and time of change.

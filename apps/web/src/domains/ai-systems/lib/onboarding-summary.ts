@@ -1,4 +1,5 @@
 import type { PreliminaryClassification } from '../api';
+import type { ProjectWorkflowSummary } from '@complianx/contracts/ai-systems';
 
 const ROLE_LABELS: Record<string, string> = {
   provider: 'Provider',
@@ -17,19 +18,28 @@ const CATEGORY_LABELS: Record<string, string> = {
   high_risk: 'High-risk',
 };
 
+export function classificationLabel(summary?: ProjectWorkflowSummary) {
+  const category = summary?.riskCategory ?? summary?.classificationCategory;
+  return category
+    ? (CATEGORY_LABELS[category.toLowerCase()] ?? humanize(category))
+    : '';
+}
+
 export function summarizeOnboarding(
   classification: PreliminaryClassification,
   requirements: Array<{ approvalState: string }>,
 ) {
   const roles = classification.resultSnapshot?.operator_roles ?? [];
-  const category = classification.reviewStatus === 'OVERRIDDEN'
-    ? (CATEGORY_LABELS[classification.category.toLowerCase()] ?? humanize(classification.category))
-    : classification.resultSnapshot?.prohibited
-    ? 'Potential prohibited practice'
-    : classification.resultSnapshot?.high_risk
-      ? 'High-risk'
-      : (CATEGORY_LABELS[classification.category.toLowerCase()] ??
-        humanize(classification.category));
+  const category =
+    classification.reviewStatus === 'OVERRIDDEN'
+      ? (CATEGORY_LABELS[classification.category.toLowerCase()] ??
+        humanize(classification.category))
+      : classification.resultSnapshot?.prohibited
+        ? 'Potential prohibited practice'
+        : classification.resultSnapshot?.high_risk
+          ? 'High-risk'
+          : (CATEGORY_LABELS[classification.category.toLowerCase()] ??
+            humanize(classification.category));
   return {
     role: roles.length
       ? roles.map((role) => ROLE_LABELS[role] ?? humanize(role)).join(', ')

@@ -182,8 +182,6 @@ export class WorkflowPolicyService {
       | ProjectWorkflowPermissionContext
       | SectionWorkflowPermissionContext,
   ) {
-    return (
-      context.membership?.role === 'ADMIN' || context.actor.role === 'ADMIN'
-    );
+    return (context.membership?.role ?? context.actor.role) === 'ADMIN';
   }
 }

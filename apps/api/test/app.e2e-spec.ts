@@ -121,6 +121,118 @@ describe('API security (e2e)', () => {
       .expect(200);
   });
 
+  it('scopes team permissions and profile responses to current memberships', async () => {
+    const prisma = app.get(PrismaService);
+    const http = request(app.getHttpServer());
+    const email = `workspace-owner-${Date.now()}@example.invalid`;
+    const company = await prisma.company.create({
+      data: { name: 'Team workspace' },
+    });
+    const owner = await prisma.user.create({
+      data: {
+        email,
+        emailVerified: true,
+        passwordHash: await bcrypt.hash('local-e2e-password', 4),
+        role: 'ADMIN',
+        companyId: company.id,
+        defaultCompanyId: company.id,
+        companies: { create: { companyId: company.id, role: 'USER' } },
+      },
+    });
+    const login = await http
+      .post('/api/auth/login')
+      .send({ email, password: 'local-e2e-password' })
+      .expect(201);
+    const headers = (id: string) => ({
+      Authorization: `Bearer ${login.body.token}`,
+      'x-company-id': id,
+    });
+    const created = await http
+      .post('/api/company/create')
+      .set(headers(company.id))
+      .send({ name: 'New workspace' })
+      .expect(201);
+    const newCompanyId = created.body.companyId;
+    const member = await prisma.user.create({
+      data: {
+        email: `workspace-member-${Date.now()}@example.invalid`,
+        passwordHash: 'test-only',
+        companies: {
+          create: [{ companyId: company.id }, { companyId: newCompanyId }],
+        },
+      },
+    });
+    await http.get('/api/users').set(headers(company.id)).expect(403);
+    await http
+      .patch(`/api/users/${member.id}/role`)
+      .set(headers(company.id))
+      .send({ role: 'ADMIN' })
+      .expect(403);
+    await http
+      .post('/api/invitations')
+      .set(headers(company.id))
+      .send({ email: member.email })
+      .expect(403);
+    const team = await http
+      .get('/api/users')
+      .set(headers(newCompanyId))
+      .expect(200);
+    expect(team.body).toEqual(
+      expect.arrayContaining([
+        { id: owner.id, email, role: 'ADMIN', createdAt: expect.any(String) },
+        {
+          id: member.id,
+          email: member.email,
+          role: 'USER',
+          createdAt: expect.any(String),
+        },
+      ]),
+    );
+    const updated = await http
+      .patch(`/api/users/${member.id}/role`)
+      .set(headers(newCompanyId))
+      .send({ role: 'REVIEWER' })
+      .expect(200);
+    expect(updated.body).toEqual({
+      id: member.id,
+      email: member.email,
+      role: 'REVIEWER',
+      createdAt: expect.any(String),
+    });
+    const profile = await http
+      .patch('/api/users/me')
+      .set(headers(newCompanyId))
+      .send({ firstName: 'Alex' })
+      .expect(200);
+    expect(profile.body).not.toHaveProperty('passwordHash');
+    expect(profile.body).not.toHaveProperty('passwordResetToken');
+    expect(profile.body).not.toHaveProperty('emailVerificationToken');
+    expect(profile.body.companies).toEqual(
+      expect.arrayContaining([
+        { companyId: company.id, companyName: company.name, role: 'USER' },
+        {
+          companyId: newCompanyId,
+          companyName: 'New workspace',
+          role: 'ADMIN',
+        },
+      ]),
+    );
+    await http
+      .post('/api/company/leave')
+      .set(headers(newCompanyId))
+      .expect(403);
+    await http
+      .patch(`/api/company/members/${member.id}/remove`)
+      .set(headers(newCompanyId))
+      .expect(200, { ok: true });
+    expect(
+      await prisma.userCompany.findMany({ where: { userId: member.id } }),
+    ).toEqual([{ userId: member.id, companyId: company.id, role: 'USER' }]);
+    await http.post('/api/company/leave').set(headers(company.id)).expect(201);
+    await http.get('/api/company').set(headers(company.id)).expect(403);
+    await http.get('/api/company').set(headers(newCompanyId)).expect(200);
+  });
+
   it('creates a tenant-scoped project with the authenticated fixture', async () => {
     const login = await request(app.getHttpServer())
       .post('/api/auth/login')
