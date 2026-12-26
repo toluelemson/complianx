@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { ChevronDown } from 'lucide-react';
+import { useInView } from '../lib/useInView';
 
 const FAQ_ITEMS = [
   {
@@ -82,16 +83,19 @@ export function FaqSection() {
   const [openIndex, setOpenIndex] = useState<number | null>(0);
   const [showAll, setShowAll] = useState(false);
   const visibleItems = showAll ? FAQ_ITEMS : FAQ_ITEMS.slice(0, 3);
+  const { ref, inView } = useInView();
 
   return (
     <section
+      ref={ref}
+      data-revealed={inView}
       data-nav-theme="light"
       aria-labelledby="marketing-faq-heading"
-      className="relative overflow-hidden bg-[var(--cx-canvas)] px-5 py-20 sm:px-8 lg:px-10"
+      className="relative overflow-hidden bg-[var(--cx-surface)] px-5 py-20 sm:px-8 lg:px-10"
     >
       <div className="mx-auto max-w-3xl">
         <div className="text-center">
-          <h2 id="marketing-faq-heading" className="animate-enter-up text-4xl font-semibold tracking-tight text-slate-950 sm:text-5xl">
+          <h2 id="marketing-faq-heading" className="text-4xl font-semibold tracking-tight text-[var(--cx-text)] sm:text-5xl">
             Questions?
           </h2>
         </div>
@@ -103,7 +107,7 @@ export function FaqSection() {
             return (
               <div
                 key={item.question}
-                className="rounded-[1.6rem] border border-slate-200 bg-white/95 shadow-[0_24px_50px_-40px_rgba(15,23,42,0.18)] transition-colors duration-300 hover:border-slate-300"
+                className={`rounded-[1.6rem] border border-[var(--marketing-line)] transition-colors duration-300 hover:border-[var(--marketing-accent)] ${isOpen ? 'bg-[var(--marketing-paper)]' : 'bg-[var(--cx-surface)]'}`}
               >
                 <button
                   type="button"
@@ -112,11 +116,11 @@ export function FaqSection() {
                   aria-expanded={isOpen}
                   aria-controls={`marketing-faq-answer-${index}`}
                 >
-                  <span className="text-lg font-semibold tracking-[-0.02em] text-slate-900 sm:text-[1.35rem]">
+                  <span className="text-lg font-semibold tracking-[-0.02em] text-[var(--cx-text)] sm:text-[1.35rem]">
                     {item.question}
                   </span>
                   <ChevronDown
-                    className={`h-5 w-5 shrink-0 text-slate-500 transition-transform duration-300 ${
+                    className={`h-5 w-5 shrink-0 text-[var(--marketing-accent)] transition-transform duration-300 ${
                       isOpen ? 'rotate-180' : ''
                     }`}
                   />
@@ -133,8 +137,8 @@ export function FaqSection() {
                 >
                   <div className="min-h-0">
                     <div className="px-6 pb-6 pt-0 sm:px-7 sm:pb-7">
-                      <div className="border-t border-slate-100 pt-5">
-                        <p className="max-w-2xl text-[15px] leading-7 text-slate-500">
+                      <div className="border-t border-[var(--marketing-line)] pt-5">
+                        <p className="max-w-2xl text-[15px] leading-7 text-[var(--cx-text-secondary)]">
                           {item.answer}
                         </p>
                       </div>
@@ -151,7 +155,7 @@ export function FaqSection() {
             type="button"
             onClick={() => { if (showAll && openIndex !== null && openIndex > 2) setOpenIndex(0); setShowAll(value => !value); }}
             aria-expanded={showAll}
-            className="inline-flex items-center justify-center rounded-[var(--cx-radius)] bg-[var(--cx-brand)] px-6 py-3 text-sm font-semibold text-white transition duration-300 hover:bg-[var(--cx-brand-hover)]"
+            className="inline-flex items-center justify-center rounded-[var(--cx-radius)] bg-[var(--marketing-tint)] px-6 py-3 text-sm font-semibold text-[var(--marketing-accent)] transition duration-300 hover:bg-[var(--marketing-band)]"
           >
             {showAll ? 'Show fewer' : 'More questions'}
           </button>

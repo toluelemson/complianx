@@ -26,3 +26,9 @@ export const DEMO_SCENARIO = {
   outputs:
     'Eligibility recommendation, risk score, and approval routing for human credit officers.',
 };
+
+export const DEMO_REVIEW_PROCEDURE = {
+  fileName: 'Review procedure.pdf',
+  href: '/examples/review-procedure.pdf',
+  reviewerNote: 'Confirm who can override the score.',
+};

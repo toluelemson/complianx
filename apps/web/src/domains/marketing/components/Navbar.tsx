@@ -12,13 +12,13 @@ export function Navbar({ fromLanding = true }: { fromLanding?: boolean }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const closeMobileMenu = () => setMobileMenuOpen(false);
 
-  const headerClassName = 'animate-enter-fade sticky top-0 z-30 border-b border-[#e8e8e8] bg-white';
+  const headerClassName = 'animate-enter-fade sticky top-0 z-30 border-b border-[var(--marketing-line)] bg-white';
 
   const logoShellClassName = 'flex h-8 w-8 items-center justify-center rounded-lg border border-[#383838]/10 bg-white';
 
   const brandTextClassName = 'text-base font-semibold tracking-tight text-[#383838]';
 
-  const navLinkClassName = 'text-sm font-medium text-[#383838] transition hover:text-[#5e5e5e]';
+  const navLinkClassName = 'text-sm font-medium text-[var(--cx-text)] transition hover:text-[var(--marketing-accent)]';
 
   const utilityLinkClassName = navLinkClassName;
 
@@ -28,7 +28,7 @@ export function Navbar({ fromLanding = true }: { fromLanding?: boolean }) {
 
   const mobilePanelClassName = 'border-t border-[#e8e8e8] bg-white px-5 py-4 sm:px-8 lg:hidden';
 
-  const mobileLinkClassName = 'rounded-md border border-[#e8e8e8] bg-[#fafafa] px-4 py-3 text-sm font-medium text-[#383838] transition hover:border-[#dbdbdb] hover:text-[#5e5e5e]';
+  const mobileLinkClassName = 'rounded-md border border-[var(--marketing-line)] bg-[var(--marketing-paper)] px-4 py-3 text-sm font-medium text-[var(--cx-text)] transition hover:border-[var(--marketing-accent)] hover:text-[var(--marketing-accent)]';
 
   const mobileGhostClassName = 'justify-start rounded-md text-slate-700 hover:text-slate-950';
 

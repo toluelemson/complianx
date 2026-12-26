@@ -9,15 +9,14 @@ import '@/styles/homepage-pricing.css';
 import { PricingSection } from '@/domains/marketing/components/PricingSection';
 import { CTASection } from '@/domains/marketing/components/CTASection';
 import { TrialModal } from '@/domains/marketing/components/TrialModal';
-import { VideoSection } from '@/domains/marketing/components/VideoSection';
+import { SolutionsSection } from '@/domains/marketing/components/SolutionsSection';
 import { trackMarketingEvent } from '@/platform/analytics/marketing';
 
-const DEMO_VIDEO_SRC = '/neuraldocx-hero.webm';
 const TRIAL_MODAL_DISMISSED_UNTIL_KEY = 'neuraldocx_trial_modal_dismissed_until';
 const TRIAL_MODAL_CONVERTED_KEY = 'neuraldocx_trial_modal_converted';
 const DISMISSAL_WINDOW_MS = 1000 * 60 * 60 * 24 * 14;
 
-type TrialModalSource = 'video' | 'exit' | 'scroll';
+type TrialModalSource = 'exit' | 'scroll';
 
 function isTrialModalSuppressed() {
   if (typeof window === 'undefined') {
@@ -46,19 +45,16 @@ export default function LandingPage() {
     useState<TrialModalSource>('scroll');
   const autoTriggerConsumedRef = useRef(false);
 
-  const openTrialModal = (source: TrialModalSource, force = false) => {
-    if (!force && (autoTriggerConsumedRef.current || isTrialModalSuppressed())) {
+  const openTrialModal = (source: TrialModalSource) => {
+    if (autoTriggerConsumedRef.current || isTrialModalSuppressed()) {
       return;
     }
 
-    if (!force) {
-      autoTriggerConsumedRef.current = true;
-    }
-
+    autoTriggerConsumedRef.current = true;
     setTrialModalSource(source);
     setTrialModalOpen(true);
     trackMarketingEvent('marketing_trial_modal_opened', {
-      auto_triggered: !force,
+      auto_triggered: true,
       source,
     });
   };
@@ -136,14 +132,11 @@ export default function LandingPage() {
       <a href="#main" className="ndx-skip">Skip to content</a>
       <Navbar />
       <main id="main" className="relative z-10">
-      <Hero />
-      <VideoSection
-        onOpenTrial={() => openTrialModal('video', true)}
-        videoSrc={DEMO_VIDEO_SRC}
-      />
-      <PricingSection />
-      <FaqSection />
-      <CTASection />
+        <Hero />
+        <SolutionsSection />
+        <PricingSection />
+        <FaqSection />
+        <CTASection />
       </main>
       <TrialModal
         isOpen={trialModalOpen}
