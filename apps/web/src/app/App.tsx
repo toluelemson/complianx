@@ -1,5 +1,5 @@
 import { lazy } from 'react';
-import { Route, Routes } from 'react-router-dom';
+import { Route, Routes, useMatch } from 'react-router-dom';
 import LandingPage from '@/domains/marketing/pages/LandingPage';
 import { ProtectedRoute } from '@/app/routing/ProtectedRoute';
 import { ProjectRouteRedirect } from '@/app/routing/ProjectRouteRedirect';
@@ -43,6 +43,7 @@ const ReviewsPage = lazy(
 const DocumentsPage = lazy(
   () => import('@/domains/ai-systems/pages/DocumentsPage'),
 );
+const ProjectLayout = lazy(() => import('@/app/layout/ProjectLayout'));
 const CompliancePackagePage = lazy(
   () => import('@/domains/ai-systems/pages/CompliancePackagePage'),
 );
@@ -93,9 +94,12 @@ const BillingLandingPage = lazy(
 );
 const ProfilePage = lazy(() => import('@/domains/auth/pages/ProfilePage'));
 
+const projectPath = '/projects/:projectId';
+
 function App() {
+  const project = useMatch(`${projectPath}/*`);
   return (
-    <RouteBoundary>
+    <RouteBoundary resetKey={project?.pathnameBase}>
       <Routes>
         <Route path="/" element={<LandingPage />} />
         <Route path="/login" element={<LoginPage />} />
@@ -147,154 +151,43 @@ function App() {
           }
         />
         <Route
-          path="/projects/:projectId"
+          path={projectPath}
           element={
             <ProtectedRoute>
-              <ProjectOverviewPage />
+              <ProjectLayout />
             </ProtectedRoute>
           }
-        />
-        <Route
-          path="/projects/:projectId/compliance-package"
-          element={
-            <ProtectedRoute>
-              <CompliancePackagePage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/projects/:projectId/overview"
-          element={
-            <ProtectedRoute>
-              <ProjectOverviewPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/projects/:projectId/messages"
-          element={
-            <ProtectedRoute>
-              <ProjectMessagesPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/projects/:projectId/organization-profile"
-          element={
-            <ProtectedRoute>
-              <ProjectProfilePage organization />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/projects/:projectId/ai-system-profile"
-          element={
-            <ProtectedRoute>
-              <ProjectProfilePage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/projects/:projectId/requirements"
-          element={
-            <ProtectedRoute>
-              <ProjectCompliancePage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/projects/:projectId/evidence"
-          element={
-            <ProtectedRoute>
-              <ProjectCompliancePage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/projects/:projectId/review-approval"
-          element={
-            <ProtectedRoute>
-              <ProjectReviewPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/projects/:projectId/findings"
-          element={
-            <ProtectedRoute>
-              <ProjectCompliancePage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/projects/:projectId/classification"
-          element={
-            <ProtectedRoute>
-              <ProjectQuestionnairePage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/projects/:projectId/assessment"
-          element={
-            <ProtectedRoute>
-              <ProjectAssessmentPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/projects/:projectId/advanced"
-          element={
-            <ProtectedRoute>
-              <ProjectAdvancedPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/projects/:projectId/traceability"
-          element={
-            <ProtectedRoute>
-              <ProjectTraceabilityPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/projects/:projectId/compliance-workspace"
-          element={
-            <ProtectedRoute>
-              <ProjectPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/projects/:projectId/documents"
-          element={
-            <ProtectedRoute>
-              <ProjectRouteRedirect destination="compliance-package" />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/projects/:projectId/:sectionKey"
-          element={
-            <ProtectedRoute>
-              <ProjectPage />
-            </ProtectedRoute>
-          }
-        />
+        >
+          <Route index element={<ProjectOverviewPage />} />
+          <Route path="overview" element={<ProjectOverviewPage />} />
+          <Route path="ai-system-profile" element={<ProjectProfilePage />} />
+          <Route
+            path="organization-profile"
+            element={<ProjectProfilePage organization />}
+          />
+          <Route path="classification" element={<ProjectQuestionnairePage />} />
+          <Route path="requirements" element={<ProjectCompliancePage />} />
+          <Route path="evidence" element={<ProjectCompliancePage />} />
+          <Route path="findings" element={<ProjectCompliancePage />} />
+          <Route path="review-approval" element={<ProjectReviewPage />} />
+          <Route path="compliance-package" element={<CompliancePackagePage />} />
+          <Route path="messages" element={<ProjectMessagesPage />} />
+          <Route path="advanced" element={<ProjectAdvancedPage />} />
+          <Route path="assessment" element={<ProjectAssessmentPage />} />
+          <Route path="traceability" element={<ProjectTraceabilityPage />} />
+          <Route path="trust" element={<ProjectTrustPage />} />
+          <Route path="compliance-workspace" element={<ProjectPage />} />
+          <Route
+            path="documents"
+            element={<ProjectRouteRedirect destination="compliance-package" />}
+          />
+          <Route path=":sectionKey" element={<ProjectPage />} />
+        </Route>
         <Route
           path="/ai-systems/:projectId"
           element={
             <ProtectedRoute>
               <ProjectRouteRedirect />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/projects/:projectId/trust"
-          element={
-            <ProtectedRoute>
-              <ProjectTrustPage />
             </ProtectedRoute>
           }
         />

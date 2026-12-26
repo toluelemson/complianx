@@ -5,6 +5,55 @@ async function logIn(page: Page) {
   await expect(page).toHaveURL(/\/dashboard$/);
 }
 
+test('the first stage click keeps the project header and keyboard focus while loading', async ({
+  page,
+}) => {
+  await page.goto('/projects/e2e-project/overview');
+  await expect(
+    page.getByRole('heading', { name: 'System details' }),
+  ).toBeVisible();
+  const stages = page.getByRole('navigation', { name: 'Project stages' });
+  const header = await stages.elementHandle();
+  const review = stages.getByRole('link', { name: '4. Review' });
+  let releaseModule!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    releaseModule = resolve;
+  });
+  await page.route(
+    /\/ProjectReviewPage(?:\.tsx|-[\w-]+\.js)(?:\?.*)?$/,
+    async (route) => {
+      await pending;
+      await route.continue();
+    },
+  );
+
+  try {
+    await review.focus();
+    await review.press('Enter');
+    await expect(page).toHaveURL(/\/review-approval$/);
+    await expect(page.getByRole('main').getByRole('status')).toHaveText(
+      'Loading section…',
+    );
+    await expect(review).toHaveAttribute('aria-current', 'page');
+    await expect(review).toBeFocused();
+    await expect(
+      page.getByRole('heading', { name: 'E2E support assistant' }),
+    ).toBeVisible();
+  } finally {
+    releaseModule();
+  }
+
+  await expect(
+    page.getByRole('heading', { name: 'Review and approval flow' }),
+  ).toBeVisible();
+  await expect(review).toBeFocused();
+  await page.goBack();
+  await expect(
+    page.getByRole('heading', { name: 'System details' }),
+  ).toBeVisible();
+  expect(await header.evaluate((element) => element.isConnected)).toBe(true);
+});
+
 test('Mia adds a few helpful details about her AI helper', async ({ page }) => {
   await logIn(page);
   await page.goto('/projects/e2e-project/ai-system-profile');

@@ -16,9 +16,6 @@ vi.mock('@/app/providers/AuthContext', () => ({
     initializing: false,
   }),
 }));
-vi.mock('@/app/layout/AppShell', () => ({
-  AppShell: ({ children }: { children: React.ReactNode }) => children,
-}));
 vi.mock('../api', () => ({
   listDocumentGenerationRuns: vi.fn().mockResolvedValue([]),
   manageDocumentGenerationRun: vi.fn(),

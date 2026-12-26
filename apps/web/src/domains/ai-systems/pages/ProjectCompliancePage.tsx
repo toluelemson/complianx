@@ -2,7 +2,6 @@ import { useState } from 'react';
 import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
-import { AppShell } from '@/app/layout/AppShell';
 import { WorkspaceLink } from '@/app/layout/WorkspaceLink';
 import { useAuth } from '@/app/providers/AuthContext';
 import { Button } from '@/shared/components/ui/button';
@@ -45,13 +44,13 @@ export default function ProjectCompliancePage() {
     return <Navigate to={base + '/requirements' + hash} state={state} replace />;
 
   if (project.isError || requirements.isError || findings.isError || !activeCompanyId)
-    return <AppShell projectId={projectId}>
+    return (
       <div role="alert" className="ndx-notice">Could not load this workspace.
         <button className="ndx-link" onClick={() => void refresh()}>Retry</button>
       </div>
-    </AppShell>;
+    );
   if (!project.data || !requirements.data || !findings.data)
-    return <AppShell projectId={projectId}><p role="status">Loading compliance work…</p></AppShell>;
+    return <p role="status">Loading compliance work…</p>;
 
   const admin = user?.companies?.some(membership => membership.companyId === activeCompanyId && membership.role === 'ADMIN');
   const owner = project.data.viewerRole === 'OWNER';
@@ -69,7 +68,7 @@ export default function ProjectCompliancePage() {
     { id: 'findings', name: 'Findings', count: data.findings.filter(item => !closedFinding(item)).length },
   ];
 
-  return <AppShell projectId={projectId}>
+  return <>
     <div className="ndx-stack">
       <div className="ndx-between ndx-work-heading">
         <nav className="ndx-tabs" aria-label="Compliance views">
@@ -92,5 +91,5 @@ export default function ProjectCompliancePage() {
       open={id => navigate(base + '/evidence#evidence-' + id, { state })}/>}
     {findingFor !== undefined && <NewFinding {...data} requirementId={findingFor} close={() => setFindingFor(undefined)}
       open={id => navigate(base + '/findings?item=' + id, { state })}/>}
-  </AppShell>;
+  </>;
 }

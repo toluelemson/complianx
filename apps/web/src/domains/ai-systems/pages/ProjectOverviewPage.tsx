@@ -10,7 +10,6 @@ import {
   ListChecks,
 } from 'lucide-react';
 import type { ProjectWorkflowAction } from '@complianx/contracts/ai-systems';
-import { AppShell } from '@/app/layout/AppShell';
 import { WorkspaceLink } from '@/app/layout/WorkspaceLink';
 import { useAuth } from '@/app/providers/AuthContext';
 import { Button } from '@/shared/components/ui/button';
@@ -66,32 +65,30 @@ export default function ProjectOverviewPage() {
       (isAxiosError(summaryQuery.error) &&
         [403, 404].includes(summaryQuery.error.response?.status ?? 0));
     return (
-      <AppShell>
-        <section role="alert" className="ndx-surface ndx-pad space-y-3">
-          <h1>
-            {unavailable
-              ? 'AI system unavailable'
-              : 'Could not load the workflow'}
-          </h1>
-          {unavailable && (
-            <p>Check that you are in the correct organization.</p>
-          )}
-          <div className="ndx-actions">
-            {!unavailable && (
-              <Button
-                variant="outline"
-                type="button"
-                onClick={() => void summaryQuery.refetch()}
-              >
-                Retry
-              </Button>
-            )}
-            <Button asChild>
-              <Link to="/dashboard">Return to dashboard</Link>
+      <section role="alert" className="ndx-surface ndx-pad space-y-3">
+        <h1>
+          {unavailable
+            ? 'AI system unavailable'
+            : 'Could not load the workflow'}
+        </h1>
+        {unavailable && (
+          <p>Check that you are in the correct organization.</p>
+        )}
+        <div className="ndx-actions">
+          {!unavailable && (
+            <Button
+              variant="outline"
+              type="button"
+              onClick={() => void summaryQuery.refetch()}
+            >
+              Retry
             </Button>
-          </div>
-        </section>
-      </AppShell>
+          )}
+          <Button asChild>
+            <Link to="/dashboard">Return to dashboard</Link>
+          </Button>
+        </div>
+      </section>
     );
   }
   const action = summary?.nextAction;
@@ -101,7 +98,7 @@ export default function ProjectOverviewPage() {
   const company = user?.companies?.find((m) => m.companyId === activeCompanyId);
   const base = `/projects/${projectId}`;
   return (
-    <AppShell projectId={projectId}>
+    <>
       {!summary ? (
         <p role="status">Loading workflow…</p>
       ) : (
@@ -208,6 +205,6 @@ export default function ProjectOverviewPage() {
           </div>
         </div>
       )}
-    </AppShell>
+    </>
   );
 }

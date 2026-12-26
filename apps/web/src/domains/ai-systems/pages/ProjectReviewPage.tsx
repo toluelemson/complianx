@@ -1,7 +1,6 @@
 import { Navigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowRight } from 'lucide-react';
-import { AppShell } from '@/app/layout/AppShell';
 import { WorkspaceLink } from '@/app/layout/WorkspaceLink';
 import { useAuth } from '@/app/providers/AuthContext';
 import { Person, Status } from '@/shared/components/ui/workspace';
@@ -26,7 +25,7 @@ export default function ProjectReviewPage() {
     item.entityType !== 'project' && item.entityType !== 'package');
   const decisions = project.data?.statusEvents ?? [];
   const feedback = project.data?.workflowStatus === 'CHANGES_REQUESTED' ? decisions.find(event => event.status === 'CHANGES_REQUESTED') : undefined;
-  return <AppShell projectId={projectId}>
+  return <>
     {project.isError ? <p role="alert" className="ndx-notice">Could not load review details.
       <button className="ndx-link" onClick={() => void project.refetch()}>Retry</button>
     </p> : !project.data ? <p role="status">Loading review…</p> : <div className="ndx-stack">
@@ -65,5 +64,5 @@ export default function ProjectReviewPage() {
         </aside>
       </div>
     </div>}
-  </AppShell>;
+  </>;
 }

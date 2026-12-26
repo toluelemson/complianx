@@ -12,7 +12,6 @@ import '@/styles/project-page.css';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useForm, useWatch } from 'react-hook-form';
 import toast from 'react-hot-toast';
-import { AppShell } from '@/app/layout/AppShell';
 import { useAuth } from '@/app/providers/AuthContext';
 import {
   addSectionComment,
@@ -814,16 +813,16 @@ export default function ProjectPage() {
   };
 
   if (projectQuery.isError || sectionsQuery.isError) {
-    return <AppShell projectId={projectId}>
+    return (
       <p className="ndx-notice" role="alert">Could not load project details.
         <button className="ndx-link" onClick={() => { void projectQuery.refetch(); void sectionsQuery.refetch(); }}>Retry</button>
       </p>
-    </AppShell>;
+    );
   }
-  if (!projectQuery.data) return <AppShell projectId={projectId}><p role="status">Loading project details…</p></AppShell>;
+  if (!projectQuery.data) return <p role="status">Loading project details…</p>;
 
   return (
-    <AppShell projectId={projectId}>
+    <>
       <div className="hz-project-page">
         <div className="ndx-between ndx-doc-tools">
           <div className="ndx-actions">
@@ -1929,6 +1928,6 @@ export default function ProjectPage() {
           />
         )}
       </div>
-    </AppShell>
+    </>
   );
 }

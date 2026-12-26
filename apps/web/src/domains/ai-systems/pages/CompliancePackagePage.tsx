@@ -8,7 +8,6 @@ import {
   FileArchive,
   ShieldCheck,
 } from 'lucide-react';
-import { AppShell } from '@/app/layout/AppShell';
 import { WorkspaceLink } from '@/app/layout/WorkspaceLink';
 import { useAuth } from '@/app/providers/AuthContext';
 import { Button } from '@/shared/components/ui/button';
@@ -228,7 +227,7 @@ export default function CompliancePackagePage() {
     .sort((a, b) => b.version - a.version);
 
   return (
-    <AppShell projectId={projectId}>
+    <>
       <div className="ndx-stack">
         <section className="ndx-surface ndx-pad ndx-between ndx-package-heading">
           <div>
@@ -418,6 +417,6 @@ export default function CompliancePackagePage() {
           </div>
         </div>
       </div>
-    </AppShell>
+    </>
   );
 }
