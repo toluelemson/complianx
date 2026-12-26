@@ -1,345 +1,274 @@
-import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Check } from 'lucide-react';
-import { Button } from '@/shared/components/ui/button';
-import { Card, CardContent } from '@/shared/components/ui/card';
+import { ArrowUpRight, Check, ChevronDown } from 'lucide-react';
+import { buttonVariants } from '@/shared/components/ui/button';
 import { trackMarketingEvent } from '@/platform/analytics/marketing';
+import { buildPlanSignupHref } from '../lib/submit-system';
 import {
-  buildSubmitSystemHref,
-  buildPlanSignupHref,
-  type SubmitSystemPackageInterest,
-  type SubmitSystemSource,
-} from '../lib/submit-system';
+  MarketingEnterpriseDemoLink,
+  MarketingSubmitSystemLink,
+} from './MarketingTrackedLinks';
 
-type PricingPlan = {
-  name: string;
-  tagline: string;
-  price: string;
-  suffix: string;
-  billing?: string;
-  cta: string;
-  href?: string;
-  external?: boolean;
-  featured?: boolean;
-  comingSoon?: boolean;
-  packageInterest?: SubmitSystemPackageInterest;
-  source?: SubmitSystemSource;
-  sections: {
-    title: string;
-    items: string[];
-  }[];
-};
+const outline = buttonVariants({ variant: 'outline' });
+const primary = buttonVariants();
 
-const PRICING_PLANS: PricingPlan[] = [
+const plans = [
   {
+    id: 'trial',
     name: 'Trial',
-    tagline: 'Try the classification questionnaire',
+    description: 'Check how the EU AI Act may apply to one system.',
     price: 'Free',
-    suffix: 'one free classification',
     billing: 'No account required',
-    cta: 'Start classification',
-    packageInterest: 'starter',
-    source: 'pricing_starter',
-    sections: [
-      {
-        title: 'Included',
-        items: [
-          'EU AI Act classification questionnaire',
-          'Immediate indicative classification result',
-          'Clear next steps for workspace or assisted support',
-        ],
-      },
+    priceNote: 'One classification',
+    features: [
+      'EU AI Act questionnaire',
+      'Preliminary classification',
+      'Next steps for your system',
     ],
+    scope: 'One AI system',
+    work: 'You answer the questionnaire.',
+    outcome: 'A preliminary classification and next steps.',
   },
   {
+    id: 'pro',
     name: 'Pro workspace',
-    tagline: 'For teams managing AI systems',
+    description: 'Manage evidence and approvals with your team.',
     price: '€149',
-    suffix: 'per workspace / month',
-    billing: '€1,490 billed annually',
-    cta: 'Join early access',
-    packageInterest: 'professional',
-    source: 'pricing_professional',
-    sections: [
-      {
-        title: 'Included',
-        items: [
-          'EU AI Act documentation package',
-          'Evidence and version history',
-          'Review, approval, and PDF export',
-        ],
-      },
+    billing: 'Per workspace per month',
+    annual: '€1,490 per year',
+    features: [
+      'EU AI Act documentation package',
+      'Evidence and version history',
+      'Review, approval and PDF export',
     ],
+    scope: 'One workspace',
+    work: 'Your team prepares and reviews the documents.',
+    outcome: 'A documentation package with evidence and approval history.',
   },
   {
+    id: 'assisted',
     name: 'Done-for-you',
-    tagline: 'We prepare the package with you',
+    description: 'Prepare your documentation with our team.',
     price: 'From €2,500',
-    suffix: 'one-time service',
-    billing: 'Final scope confirmed after intake',
-    cta: 'Request assisted setup',
-    source: 'pricing_saas',
-    sections: [{
-      title: 'Included',
-      items: [
-        'Standard — from €2,500',
-        'High-risk — from €5,000',
-        'Portfolio — from €8,000',
-        'Monitoring — €199–€499/month',
-      ],
-    }],
+    billing: 'One-time fee',
+    priceNote: 'Standard package',
+    scope: 'One system or a portfolio',
+    work: 'You supply system details and evidence. We prepare the package together.',
+    outcome: 'A documentation package tailored to the agreed scope.',
   },
   {
+    id: 'enterprise',
     name: 'Enterprise',
-    tagline: 'For larger programs',
-    price: 'Custom',
-    suffix: 'workspace and advisory scope',
-    billing: 'Talk to us about fit',
-    cta: 'Discuss your workflow',
-    href: 'https://calendly.com/neuraldocx',
-    external: true,
-    source: 'pricing_enterprise',
-    sections: [
-      {
-        title: 'Discuss',
-        items: [
-          'Multiple business workspaces',
-          'Implementation and migration support',
-          'Configurable review and handover workflows',
-        ],
-      },
+    description: 'Coordinate reviews across business units.',
+    price: 'Custom pricing',
+    billing: 'Based on your requirements',
+    priceNote: 'For larger teams',
+    features: [
+      'Multiple workspaces',
+      'Migration support',
+      'Custom review workflows',
     ],
+    scope: 'Multiple workspaces',
+    work: 'Your teams manage reviews with our implementation support.',
+    outcome: 'A workspace setup tailored to your review process.',
   },
-];
+] as const;
 
-export function PricingSection({ standalone = false }: { standalone?: boolean }) {
+type PlanId = (typeof plans)[number]['id'];
+
+function PlanAction({ id }: { id: PlanId }) {
+  const openSignup = import.meta.env.VITE_SIGNUP_MODE === 'open';
+  switch (id) {
+    case 'trial':
+      return (
+        <Link
+          className={outline}
+          to="/eu-ai-act-checker?source=pricing_starter"
+          onClick={() =>
+            trackMarketingEvent('marketing_submit_cta_clicked', {
+              package_interest: 'starter',
+              source: 'pricing_starter',
+            })
+          }
+        >
+          Start classification
+        </Link>
+      );
+    case 'pro':
+      return openSignup ? (
+        <Link
+          className={primary}
+          to={buildPlanSignupHref('pro')}
+          onClick={() =>
+            trackMarketingEvent('marketing_submit_cta_clicked', {
+              package_interest: 'professional',
+              source: 'pricing_professional',
+            })
+          }
+        >
+          Start Pro workspace
+        </Link>
+      ) : (
+        <MarketingSubmitSystemLink
+          className={primary}
+          source="pricing_professional"
+          packageInterest="professional"
+        >
+          Request Pro access
+        </MarketingSubmitSystemLink>
+      );
+    case 'assisted':
+      return (
+        <MarketingSubmitSystemLink
+          className={outline}
+          source="done_for_you"
+          packageInterest="enterprise"
+        >
+          Request assisted setup
+        </MarketingSubmitSystemLink>
+      );
+    case 'enterprise':
+      return (
+        <MarketingEnterpriseDemoLink
+          className={outline}
+          source="pricing_enterprise"
+        >
+          Discuss your workflow <ArrowUpRight size={16} aria-hidden />
+        </MarketingEnterpriseDemoLink>
+      );
+  }
+}
+
+function PlanComparison() {
+  return (
+    <details className="ndx-plan-comparison">
+      <summary>
+        Compare plans <ChevronDown size={18} aria-hidden />
+      </summary>
+      <div className="ndx-comparison">
+        <table aria-label="Pricing and responsibilities by plan">
+          <thead>
+            <tr>
+              <th scope="col">Plan</th>
+              <th scope="col">Scope</th>
+              <th scope="col">Who does the work?</th>
+              <th scope="col">What you get</th>
+              <th scope="col">Cost</th>
+            </tr>
+          </thead>
+          <tbody>
+            {plans.map((plan) => (
+              <tr key={plan.id}>
+                <th scope="row">{plan.name}</th>
+                <td data-label="Scope">{plan.scope}</td>
+                <td data-label="Who does the work?">{plan.work}</td>
+                <td data-label="What you get">{plan.outcome}</td>
+                <td data-label="Cost">
+                  <span>
+                    {plan.price}
+                    <br />
+                    {plan.billing}
+                    {plan.id === 'pro' && (
+                      <>
+                        <br />
+                        {plan.annual}
+                      </>
+                    )}
+                  </span>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  );
+}
+
+export function PricingSection({
+  standalone = false,
+}: {
+  standalone?: boolean;
+}) {
   const Heading = standalone ? 'h1' : 'h2';
-  const sectionRef = useRef<HTMLElement | null>(null);
-  const [inView, setInView] = useState(() => typeof IntersectionObserver === 'undefined' || (typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches));
-  const [openPlan, setOpenPlan] = useState<string | null>(null);
-  const servicePlans = PRICING_PLANS.filter((plan) => !plan.comingSoon);
-  const signupMode = import.meta.env.VITE_SIGNUP_MODE ?? 'invite_only';
-  const restrictedSignup = signupMode !== 'open';
-
-  useEffect(() => {
-    const node = sectionRef.current;
-    if (!node) return;
-
-    if (typeof IntersectionObserver === 'undefined' || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (entry.isIntersecting) {
-          setInView(true);
-          observer.disconnect();
-        }
-      },
-      { threshold: 0.2 },
-    );
-
-    observer.observe(node);
-
-    return () => observer.disconnect();
-  }, []);
+  const openSignup = import.meta.env.VITE_SIGNUP_MODE === 'open';
 
   return (
     <section
       id="pricing"
-      ref={sectionRef}
-      className="hz-pricing-blueprint relative overflow-hidden px-5 pb-24 pt-20 sm:px-8 lg:px-10 lg:pt-24"
+      className="hz-pricing-blueprint"
+      aria-labelledby="pricing-title"
     >
       <div className="hz-marketing-container">
-        <div
-          className={`text-center transition-all duration-700 ${
-            inView ? 'animate-enter-up' : 'translate-y-6 opacity-0'
-          }`}
+        <Heading
+          id="pricing-title"
+          className="text-3xl font-semibold tracking-tight sm:text-4xl"
         >
-          <Heading className="text-4xl font-semibold tracking-tight text-[#383838] sm:text-5xl">
-            A workspace for each stage of documentation
-          </Heading>
-          <p className="mx-auto mt-5 max-w-2xl text-base leading-8 text-[#5e5e5e]">
-            One workspace. Clear documentation. Pro includes the full paid workspace.
-          </p>
-        </div>
-
-        <div className="hz-pricing-blueprint__grid hz-pricing-blueprint__grid--services mx-auto mt-10 max-w-6xl">
-          {servicePlans.map((plan, index) => (
-            <Card
-              key={plan.name}
-              className={`hz-pricing-blueprint__card shadow-none transition duration-300 hover:-translate-y-1 hover:shadow-[0_28px_70px_-42px_rgba(15,23,42,0.5)] ${
-                plan.featured
-                  ? 'hz-pricing-blueprint__card--featured border-[#d40c2e] text-[#383838]'
-                  : plan.comingSoon
-                    ? 'border-[var(--cx-border)] bg-[var(--cx-surface)] text-[var(--cx-text)]'
-                    : 'border-[var(--cx-border)] bg-[var(--cx-surface)] text-[var(--cx-text)]'
-              } ${inView ? 'animate-enter-scale' : 'translate-y-6 opacity-0'}`}
-              style={
-                inView
-                  ? { animationDelay: `${0.1 + index * 0.08}s` }
-                  : undefined
-              }
+          Pricing
+        </Heading>
+        <div className="ndx-plans">
+          {plans.map((plan) => (
+            <article
+              key={plan.id}
+              aria-labelledby={plan.id + '-plan'}
+              data-plan={plan.id}
             >
-              <CardContent className="flex flex-col p-6">
-                <div>
-                  <div className="flex items-start justify-between gap-4">
-                    <h3 className="text-2xl font-semibold">{plan.name}</h3>
-                  </div>
-                  <p className="mt-2 text-sm text-[#5e5e5e]">{plan.tagline}</p>
-
-                  <div className="mt-6">
-                    <div className="hz-pricing-price text-5xl font-semibold tracking-tight">
-                      {plan.price}
-                    </div>
-                    <p className="mt-2 text-sm text-[#5e5e5e]">{plan.suffix}</p>
-                    {plan.billing ? (
-                      <p className="mt-1 text-sm text-[#8a8a8a]">
-                        {plan.billing}
-                      </p>
-                    ) : null}
-                  </div>
-
-                  {plan.comingSoon ? (
-                    <Button
-                      size="lg"
-                      disabled
-                      className="mt-6 w-full cursor-not-allowed border border-[#dbdbdb] bg-[#fafafa] text-[#8a8a8a] opacity-100"
-                    >
-                      {plan.cta}
-                    </Button>
-                  ) : (
-                    <Button
-                      asChild
-                      size="lg"
-                      className={`mt-6 w-full transition duration-300 hover:scale-[1.01] ${'bg-[#d40c2e] text-white hover:bg-[#e21236]'}`}
-                    >
-                      {plan.external ? (
-                        <a
-                          href={plan.href}
-                          target="_blank"
-                          rel="noreferrer"
-                          onClick={() =>
-                            trackMarketingEvent(
-                              'marketing_enterprise_cta_clicked',
-                              {
-                                source: plan.source ?? plan.name.toLowerCase(),
-                              },
-                            )
-                          }
-                        >
-                          {plan.cta}
-                        </a>
-                      ) : (
-                        <Link
-                          to={
-                            plan.name === 'Trial'
-                              ? '/eu-ai-act-checker?source=pricing_starter'
-                              : restrictedSignup
-                              ? plan.name === 'Done-for-you'
-                                ? buildSubmitSystemHref({
-                                    packageInterest: 'enterprise',
-                                    source: 'done_for_you',
-                                  })
-                                : buildSubmitSystemHref({ packageInterest: plan.packageInterest, source: plan.source ?? 'pricing_professional' })
-                              : plan.name === 'Done-for-you'
-                                ? buildSubmitSystemHref({ packageInterest: 'enterprise', source: 'done_for_you' })
-                                : plan.packageInterest === 'enterprise'
-                                ? buildPlanSignupHref('enterprise')
-                                : plan.packageInterest
-                                  ? buildPlanSignupHref('pro')
-                                  : buildSubmitSystemHref({
-                                      packageInterest: plan.packageInterest,
-                                      source: plan.source ?? 'pricing_starter',
-                                    })
-                          }
-                          onClick={() =>
-                            trackMarketingEvent(
-                              'marketing_submit_cta_clicked',
-                              {
-                                package_interest: plan.packageInterest ?? null,
-                                source: plan.source ?? plan.name.toLowerCase(),
-                              },
-                            )
-                          }
-                        >
-                          {restrictedSignup
-                            ? plan.name === 'Trial'
-                              ? 'Start classification'
-                              : plan.name === 'Done-for-you'
-                              ? 'Request assisted setup'
-                              : plan.name === 'Consultancy'
-                              ? 'Talk to us about consultancy'
-                              : plan.name === 'Enterprise'
-                                ? 'Contact sales'
-                                : `Request ${plan.name} access`
-                            : plan.name === 'Enterprise'
-                              ? 'Start Enterprise'
-                              : `Start ${plan.name}`}
-                        </Link>
-                      )}
-                    </Button>
-                  )}
+              <div className="ndx-plan-heading">
+                <h3 id={plan.id + '-plan'}>{plan.name}</h3>
+                {plan.id === 'pro' && <span>Recommended</span>}
+              </div>
+              <p>{plan.description}</p>
+              <div className="ndx-plan-price">
+                <strong>{plan.price}</strong>
+                <p>{plan.id === 'pro' ? plan.billing : plan.priceNote}</p>
+              </div>
+              <PlanAction id={plan.id} />
+              <div className="ndx-plan-highlight">
+                {plan.id === 'pro' ? (
+                  <>
+                    <strong>{plan.annual}</strong>
+                    <span>Save €298</span>
+                  </>
+                ) : (
+                  <strong>{plan.billing}</strong>
+                )}
+              </div>
+              {plan.id === 'assisted' ? (
+                <ul className="ndx-plan-rates">
+                  <li>
+                    High-risk system <span>From €5,000</span>
+                  </li>
+                  <li>
+                    Portfolio <span>From €8,000</span>
+                  </li>
+                  <li>
+                    Monitoring <span>€199–€499 / month</span>
+                  </li>
+                </ul>
+              ) : (
+                <div className="ndx-plan-includes">
+                  <ul className="ndx-plan-features">
+                    {plan.features.map((feature) => (
+                      <li key={feature}>
+                        <Check size={17} aria-hidden />
+                        {feature}
+                      </li>
+                    ))}
+                  </ul>
                 </div>
-
-                <div className="mt-8">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setOpenPlan((current) =>
-                        current === plan.name ? null : plan.name,
-                      )
-                    }
-                    aria-expanded={openPlan === plan.name}
-                    className="flex w-full items-center justify-between text-left text-sm font-semibold text-[var(--cx-text)] underline decoration-[var(--cx-border-strong)] underline-offset-4 transition hover:text-[#5e5e5e] hover:decoration-[var(--cx-border-strong)]"
-                  >
-                    View features
-                    <span
-                      className={`text-base text-[var(--cx-text-muted)] transition ${
-                        openPlan === plan.name ? 'rotate-180' : ''
-                      }`}
-                    >
-                      ⌄
-                    </span>
-                  </button>
-                </div>
-              </CardContent>
-            </Card>
+              )}
+            </article>
           ))}
         </div>
-
-        {openPlan ? (() => {
-          const selectedPlan = servicePlans.find((plan) => plan.name === openPlan);
-          if (!selectedPlan) return null;
-          return (
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4 py-6" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setOpenPlan(null); }}>
-              <div className="max-h-[80vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-[var(--cx-border)] bg-[var(--cx-surface)] p-6 shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="pricing-features-title">
-              <div className="flex items-center justify-between gap-4">
-                <h3 id="pricing-features-title" className="text-lg font-semibold text-[var(--cx-text)]">{selectedPlan.name} features</h3>
-                <button type="button" className="text-sm font-semibold underline" onClick={() => setOpenPlan(null)}>Close</button>
-              </div>
-              <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                {selectedPlan.sections.flatMap((section) => section.items).map((item) => (
-                  <div key={item} className="flex items-start gap-3 text-sm leading-6 text-[var(--cx-text-secondary)]">
-                    <Check className="mt-1 h-4 w-4 shrink-0 text-[#17a64e]" />
-                    <span>{item}</span>
-                  </div>
-                ))}
-              </div>
-              </div>
-            </div>
-          );
-        })() : null}
-
-        <div className="mx-auto mt-8 flex max-w-6xl flex-col gap-2 border-t border-[var(--cx-border)] pt-5 text-sm text-[var(--cx-text-secondary)] sm:flex-row sm:items-center sm:justify-between">
-          <span>{restrictedSignup ? 'Self-serve workspace coming soon.' : 'Start a workspace or ask about assisted support.'}</span>
-          <Link
-            to={buildSubmitSystemHref({
-              packageInterest: 'not_sure',
-              source: 'pricing_saas',
-            })}
-            className="font-semibold text-[var(--cx-text)] underline decoration-[var(--cx-border-strong)] underline-offset-4 transition hover:text-[#5e5e5e] hover:decoration-[var(--cx-border-strong)]"
+        <PlanComparison />
+        <div className="ndx-pricing-help">
+          <MarketingSubmitSystemLink
+            source="pricing_saas"
+            packageInterest="not_sure"
           >
-            Join the early access list
-          </Link>
+            {openSignup
+              ? 'Help me choose a plan'
+              : 'Join the early access list'}
+          </MarketingSubmitSystemLink>
         </div>
       </div>
     </section>

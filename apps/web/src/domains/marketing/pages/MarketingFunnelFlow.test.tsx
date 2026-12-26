@@ -31,19 +31,6 @@ vi.mock('@/domains/marketing/components/PricingSection', () => ({
   PricingSection: () => <div>Pricing</div>,
 }));
 
-vi.mock('@/domains/marketing/components/VideoSection', () => ({
-  VideoSection: ({
-    onOpenTrial,
-  }: {
-    onOpenTrial: () => void;
-    videoSrc?: string;
-  }) => (
-    <button type="button" onClick={onOpenTrial}>
-      Open trial
-    </button>
-  ),
-}));
-
 function mockMatchMedia(matchesPointerFine: boolean) {
   window.matchMedia = vi.fn().mockImplementation((query: string) => ({
     matches: query === '(pointer:fine)' ? matchesPointerFine : false,
@@ -87,11 +74,15 @@ describe('Marketing funnel flow', () => {
   it('navigates from landing modal to a context-aware submit page', async () => {
     renderFlow();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Open trial' }));
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('link', { name: 'Submit your system' }));
+    fireEvent.mouseOut(document, { clientY: 0, relatedTarget: null });
+    fireEvent.click(
+      within(screen.getByRole('dialog')).getByRole('link', {
+        name: 'Submit your system',
+      }),
+    );
 
     expect(
-      await screen.findByText('Share the AI system behind the workflow you just saw'),
+      await screen.findByText('Tell us about your AI system'),
     ).toBeInTheDocument();
   });
 });

@@ -29,19 +29,6 @@ vi.mock('@/domains/marketing/components/PricingSection', () => ({
   PricingSection: () => <div>Pricing</div>,
 }));
 
-vi.mock('@/domains/marketing/components/VideoSection', () => ({
-  VideoSection: ({
-    onOpenTrial,
-  }: {
-    onOpenTrial: () => void;
-    videoSrc?: string;
-  }) => (
-    <button type="button" onClick={onOpenTrial}>
-      Open trial
-    </button>
-  ),
-}));
-
 function mockMatchMedia(matchesPointerFine: boolean) {
   window.matchMedia = vi.fn().mockImplementation((query: string) => ({
     matches: query === '(pointer:fine)' ? matchesPointerFine : false,
@@ -122,7 +109,9 @@ describe('LandingPage modal behavior', () => {
     });
     fireEvent.scroll(window);
 
-    expect(screen.getByRole('dialog', { name: 'Start with Neuraldocx' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('dialog', { name: 'Start with Neuraldocx' }),
+    ).toBeInTheDocument();
 
     window.localStorage.clear();
     mockMatchMedia(false);
@@ -149,8 +138,12 @@ describe('LandingPage modal behavior', () => {
 
   it('marks conversion persistence after the primary CTA is clicked', () => {
     renderLandingPage();
-    fireEvent.click(screen.getByRole('button', { name: 'Open trial' }));
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('link', { name: 'Submit your system' }));
+    fireEvent.mouseOut(document, { clientY: 0, relatedTarget: null });
+    fireEvent.click(
+      within(screen.getByRole('dialog')).getByRole('link', {
+        name: 'Submit your system',
+      }),
+    );
 
     expect(
       window.localStorage.getItem('neuraldocx_trial_modal_converted'),
